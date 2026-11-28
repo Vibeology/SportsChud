@@ -14,6 +14,8 @@ const ALERT_TYPES = [
   ['standings', 'Standings']
 ];
 
+const TICKER_MAX_MESSAGES = 10; // per team (the mini scoreboard page enforces the same limit)
+
 const state = {
   tab: 'scores',
   cal: { y: new Date().getFullYear(), m: new Date().getMonth() },
@@ -1217,7 +1219,7 @@ async function renderInjuries() {
 
 /* ---------- Settings view ---------- */
 // Settings that are on unless explicitly saved as false (keep in sync with the defaults in main.js)
-const DEFAULT_ON = ['seasonalThemes', 'keepInTray', 'playoffsAutoHide', 'activityAutoHide', 'checkForUpdates', 'hideOffSeason', 'hideEliminated'];
+const DEFAULT_ON = ['seasonalThemes', 'keepInTray', 'playoffsAutoHide', 'activityAutoHide', 'checkForUpdates', 'hideOffSeason', 'hideEliminated', 'tickerEnabled'];
 
 // Update banner (under the header) and the Updates row in Settings. state.update comes from main (updater.js).
 function renderUpdBar() {
@@ -1271,9 +1273,31 @@ function renderSettings() {
     ['seasonalThemes', 'Seasonal themes', 'Halloween and Christmas colors from a week before each holiday until 9 AM the morning after it (Oct 24 to Nov 1, Dec 18 to Dec 26). Turn off to keep the normal look all year.']
   ];
   const mini = [
-    ['overlayEnabled', 'Mini scoreboard', 'A small always-on-top window with the score and clock of your live games. Drag it anywhere; it remembers where you left it. Also in the tray menu.'],
+    ['overlayEnabled', 'Mini scoreboard', 'A small always-on-top window with the score and clock of your live games, and a sports ticker along the bottom. Drag it anywhere and resize it from any edge or corner; it remembers where and how big you left it. The ⤢ button fits it back to its content. Also in the tray menu.'],
     ['overlayAutoHide', 'Autohide Mini scoreboard', 'Only show the mini scoreboard while one of your teams is playing a live game. Turn off to keep it on screen with a "No live games" message. Needs "Mini scoreboard" turned on.']
   ];
+  const ticker = [
+    ['tickerEnabled', 'Sports ticker', 'A news-style strip along the bottom of the mini scoreboard with one lane per team, scrolling right to left. Each lane shows your team\'s live score, last result, next game and place in the standings, then your own messages. Pause a lane by hovering over it.']
+  ];
+  const speedRow = `<div class="setrow"><div><b>Ticker speed</b><span>How fast the text scrolls. It stays the same pace however big you make the window.</span></div>
+    <div class="toggles">${[['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']].map(([k, l]) => `<button class="tg ${(state.settings.tickerSpeed || 'normal') === k ? 'on' : ''}" data-speed="${k}">${l}</button>`).join('')}</div></div>`;
+  // One card per followed team: switch its lane on or off, switch the automatic items on or off, and write its own messages
+  const teamRows = state.settings.follows.map((f, idx) => {
+    const t = f.ticker || {};
+    const lg = leagueOf(f.league);
+    return `<div class="tkteam">
+      <div class="tkhead">
+        <img src="${esc(f.logo)}" alt="" />
+        <div class="who"><b>${esc(f.name)}</b><span>${lg ? lg.icon + ' ' + esc(lg.name) : ''}</span></div>
+        <div class="toggles">
+          <button class="tg ${t.on !== false ? 'on' : ''}" data-tk="on" data-i="${idx}" title="Show a lane for this team">Show lane</button>
+          <button class="tg ${t.auto !== false ? 'on' : ''}" data-tk="auto" data-i="${idx}" title="Live score, last result, next game and standings">Scores &amp; standings</button>
+        </div>
+      </div>
+      <textarea class="tkmsg" data-i="${idx}" rows="2" maxlength="${TICKER_MAX_MESSAGES * 210}" spellcheck="true" placeholder="Your own messages for ${esc(f.name)}, one per line (up to ${TICKER_MAX_MESSAGES}). For example: Go ${esc(f.nick || f.name)}!">${esc((Array.isArray(t.messages) ? t.messages : []).join('\n'))}</textarea>
+    </div>`;
+  }).join('');
+  const tickerTeams = teamRows || '<div class="setrow"><div><span>Follow a team on the Select tab and its ticker lane shows up here.</span></div></div>';
   const autohide = [
     ['playoffsAutoHide', 'Autohide Playoffs', 'Only show the Playoffs tab while one of your teams is still alive in a postseason. It disappears if your teams missed the playoffs or are eliminated. Turn off to always show it.'],
     ['activityAutoHide', 'Autohide Activity', 'Only show the Activity tab once the first alert of the session has been sent. Turn off to always show it.'],
@@ -1299,6 +1323,10 @@ function renderSettings() {
     ${appearance.map(row).join('')}
     <h3 class="sethead">Mini scoreboard</h3>
     ${mini.map(row).join('')}
+    <h3 class="sethead">Ticker</h3>
+    ${ticker.map(row).join('')}
+    ${speedRow}
+    ${tickerTeams}
     <h3 class="sethead">Autohide</h3>
     ${autohide.map(row).join('')}
     <h3 class="sethead">Troubleshooting</h3>
@@ -1318,6 +1346,31 @@ function renderSettings() {
       await api.resetApp();
     };
   };
+  // Ticker editor: speed, per-team lane and auto-info switches, and each team's own messages
+  view.querySelectorAll('[data-speed]').forEach((b) => (b.onclick = async () => {
+    state.settings.tickerSpeed = b.dataset.speed;
+    await persist();
+    renderSettings();
+  }));
+  view.querySelectorAll('[data-tk]').forEach((b) => (b.onclick = async () => {
+    const f = state.settings.follows[Number(b.dataset.i)];
+    if (!f) return;
+    f.ticker = { on: true, auto: true, messages: [], ...f.ticker };
+    f.ticker[b.dataset.tk] = f.ticker[b.dataset.tk] === false;
+    const top = view.scrollTop;
+    await persist();
+    renderSettings();
+    view.scrollTop = top;
+  }));
+  // Saved when you click away (not on every key), so the ticker doesn't restart while you type
+  view.querySelectorAll('.tkmsg').forEach((ta) => (ta.onchange = async () => {
+    const f = state.settings.follows[Number(ta.dataset.i)];
+    if (!f) return;
+    const messages = ta.value.split('\n').map((l) => l.trim().slice(0, 200)).filter(Boolean).slice(0, TICKER_MAX_MESSAGES);
+    f.ticker = { on: true, auto: true, ...f.ticker, messages };
+    await persist();
+    ta.value = messages.join('\n'); // show what was kept
+  }));
   view.querySelectorAll('[data-set]').forEach((b) => {
     b.onclick = async () => {
       const k = b.dataset.set;

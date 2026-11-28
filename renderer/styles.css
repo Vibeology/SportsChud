@@ -476,3 +476,14 @@ a[data-open]:hover { text-decoration: underline; }
 :root[data-season="christmas"] { --orange: #e8434b; --amber: #7be495; }
 :root[data-season="christmas"] .aurora { background: radial-gradient(900px 500px at 8% -10%, rgba(232, 67, 75, 0.2), transparent 70%), radial-gradient(800px 500px at 100% 110%, rgba(60, 190, 110, 0.18), transparent 70%), var(--bg); }
 :root[data-season="christmas"] .nav.active { background: linear-gradient(135deg, rgba(232, 67, 75, 0.32), rgba(60, 190, 110, 0.2)); border-color: rgba(123, 228, 149, 0.5); box-shadow: 0 8px 24px -10px rgba(232, 67, 75, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.2); }
+
+/* Settings > Ticker: one card per followed team (lane switches and its own messages) */
+.tkteam { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; border-radius: 16px; border: 1px solid var(--line); background: linear-gradient(160deg, rgba(255,255,255,0.08), rgba(255,255,255,0.02)); }
+.tkhead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tkhead img { width: 30px; height: 30px; object-fit: contain; filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.4)); }
+.tkhead .who { min-width: 150px; flex: 1; }
+.tkhead .who b { display: block; font-size: 15px; }
+.tkhead .who span { font-size: 12px; color: var(--muted); }
+.tkmsg { width: 100%; resize: vertical; min-height: 54px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); color: var(--text); font: inherit; font-size: 13px; line-height: 1.4; outline: none; }
+.tkmsg:focus { border-color: rgba(120, 170, 255, 0.7); }
+.setrow > .toggles { flex: none; flex-wrap: nowrap; }

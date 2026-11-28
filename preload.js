@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('api', {
   onUpdate: (cb) => ipcRenderer.on('update:state', (_, u) => cb(u)),
   setOverlay: (on) => ipcRenderer.invoke('overlay:set', on),
   overlaySize: (h) => ipcRenderer.invoke('overlay:size', h),
+  overlayFit: () => ipcRenderer.invoke('overlay:fit'),
+  onSettings: (cb) => ipcRenderer.on('settings:update', (_, s) => cb(s)),
   showMain: () => ipcRenderer.invoke('main:show'),
   onOverlay: (cb) => ipcRenderer.on('overlay:state', (_, on) => cb(on)),
   onGames: (cb) => ipcRenderer.on('games:update', (_, g) => cb(g)),

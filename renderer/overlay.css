@@ -15,14 +15,16 @@
 }
 
 * { box-sizing: border-box; margin: 0; }
-html, body { background: var(--bg); overflow: hidden; }
+html, body { height: 100%; background: var(--bg); overflow: hidden; }
 body { color: var(--text); -webkit-font-smoothing: antialiased; user-select: none; }
 
 /* The edge ring takes no drag so the window can be resized from its edges; the card inside drags the window */
-#frame { padding: 4px; -webkit-app-region: no-drag; }
+/* The frame fills the window (it can be resized from any edge); the games list scrolls when it doesn't fit and the
+   ticker stays pinned at the bottom */
+#frame { height: 100vh; padding: 4px; display: flex; -webkit-app-region: no-drag; }
 .card {
   -webkit-app-region: drag;
-  width: 100%;
+  flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 0.75rem;
@@ -38,10 +40,15 @@ button { -webkit-app-region: no-drag; font: inherit; color: inherit; background:
 }
 .brand:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
 .mark { width: 1.1rem; height: 1.1rem; border-radius: 0.28rem; }
+.btns { display: flex; gap: 0.1rem; }
 .x { width: 1.45rem; height: 1.45rem; border-radius: 0.45rem; font-size: 0.72rem; color: var(--muted); }
 .x:hover { color: var(--live); background: rgba(255, 90, 110, 0.12); }
+#fit:hover { color: var(--amber); background: rgba(255, 194, 77, 0.12); }
 
-#games { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.45rem; }
+#games { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.25) transparent; }
+#glist { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.45rem; }
+/* A drag area swallows the mouse wheel, so once the list overflows it stops being a drag area and scrolls instead */
+#games.scrolls { -webkit-app-region: no-drag; }
 
 /* One glass card per live game, like the app's game cards: each team's color glows in a corner */
 .g {
@@ -79,3 +86,30 @@ button { -webkit-app-region: no-drag; font: inherit; color: inherit; background:
 
 .empty { padding: 0.35rem 0.5rem 0.5rem; font-size: 0.78rem; color: var(--muted); }
 .empty b { display: block; margin-bottom: 0.15rem; font-size: 0.85rem; color: var(--text); }
+
+/* ---------- Sports ticker: one lane per team, text enters from the right and leaves on the left ---------- */
+.ticker { flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: rgba(0, 0, 0, 0.3); -webkit-app-region: no-drag; }
+.ticker[hidden] { display: none; }
+.lane { --c: var(--amber); display: flex; align-items: stretch; height: 1.55rem; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.lane:first-child { border-top: 0; }
+/* The team badge on the left: logo and abbreviation on a block of the team's color */
+.lane .who {
+  flex: none; display: flex; align-items: center; gap: 0.3rem; padding: 0 0.5rem 0 0.4rem; min-width: 3.1rem;
+  font-size: 0.7rem; font-weight: 800; letter-spacing: 0.04em; color: #fff;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--c) 78%, #000), color-mix(in srgb, var(--c) 45%, #000));
+  box-shadow: 2px 0 6px rgba(0, 0, 0, 0.45); position: relative; z-index: 1;
+}
+.lane .who img { width: 1rem; height: 1rem; object-fit: contain; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)); }
+.lane .win { flex: 1; min-width: 0; overflow: hidden; position: relative; container-type: inline-size; display: flex; align-items: center; }
+.lane .track {
+  display: inline-flex; align-items: center; flex: none; white-space: nowrap; will-change: transform;
+  animation: tick var(--dur, 30s) linear infinite;
+}
+.lane .win:hover .track { animation-play-state: paused; } /* hover to read it */
+@keyframes tick { from { transform: translateX(100cqw); } to { transform: translateX(-100%); } }
+.lane .it { font-size: 0.75rem; font-weight: 600; color: var(--text); }
+.lane .it.live { color: #ffd0d0; }
+.lane .it.live b { color: var(--live); }
+.lane .it.mine { color: var(--amber); }
+.lane .sep { margin: 0 0.8rem; font-style: normal; font-size: 0.55rem; color: var(--c); opacity: 0.9; }
+@media (prefers-reduced-motion: reduce) { .lane .track { animation-duration: calc(var(--dur, 30s) * 2); } }

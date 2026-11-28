@@ -13,7 +13,7 @@ let tray = null;
 let quitting = false;
 let resetting = false;
 const startHidden = process.argv.includes('--hidden');
-let settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null };
+let settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal' };
 const activity = [];
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
@@ -186,17 +186,42 @@ function buildTrayMenu() {
 // whether it is on and where it sits and how wide it is (settings.overlayEnabled / overlayBounds = { x, y, width }),
 // because the tray menu, dragging and resizing all change them; 'settings:save' keeps the renderer's copy from
 // overwriting those two keys.
-// The window is opaque, not transparent: Electron 33 can't resize a transparent window on Windows. Only the width
-// is user-resizable; the page scales its content with the width and the height always hugs the content.
+// The window is opaque, not transparent: Electron 33 can't resize a transparent window on Windows. It can be
+// resized from any edge or corner: the page scales its content with the width, and the height hugs the content
+// until the user drags the bottom edge (then settings.overlayBounds.height is kept and the games list scrolls).
 const OVERLAY_W = 270;      // default width
 const OVERLAY_MIN_W = 220;
-const OVERLAY_MAX_W = 640;
+const OVERLAY_MAX_W = 1000;
+const OVERLAY_MIN_H = 90;
 const OVERLAY_BG = '#1c1c1c'; // the app's own background (--bg in styles.css)
 let overlayWin = null;
 let overlayMoveTimer = null;
+let overlayFitH = null;       // height the content wants (reported by the page)
+let overlayFitApplied = null; // the height we actually set from it (clamped to the screen)
+let overlayIgnoreUntil = 0;   // resizes we caused ourselves are not the user's choice
 
 const overlayAlive = () => !!overlayWin && !overlayWin.isDestroyed();
 const clampOverlayW = (w) => Math.min(OVERLAY_MAX_W, Math.max(OVERLAY_MIN_W, Math.round(w)));
+// A height the user chose by dragging the bottom edge; null = the height follows the content ("auto")
+const overlayManualH = () => {
+  const h = settings.overlayBounds && Number(settings.overlayBounds.height);
+  return Number.isFinite(h) && h >= OVERLAY_MIN_H ? Math.round(h) : null;
+};
+
+// Sets the content height from what the page asked for, unless the user has picked a height of their own
+function applyOverlayFit() {
+  if (!overlayAlive() || overlayManualH() != null || !Number.isFinite(overlayFitH)) return;
+  const b0 = overlayWin.getBounds();
+  const a = screen.getDisplayMatching(b0).workArea;
+  const height = Math.min(Math.max(Math.round(overlayFitH), OVERLAY_MIN_H), a.height);
+  const [w] = overlayWin.getContentSize();
+  overlayFitApplied = height;
+  overlayIgnoreUntil = Date.now() + 700;
+  overlayWin.setContentSize(clampOverlayW(w), height);
+  // growing near the bottom edge of the screen would push it off: nudge it back up
+  const b = overlayWin.getBounds();
+  if (b.y + b.height > a.y + a.height) overlayWin.setPosition(b.x, Math.max(a.y, a.y + a.height - b.height));
+}
 // The remembered width, or the default
 const overlayWidth = () => {
   const w = settings.overlayBounds && Number(settings.overlayBounds.width);
@@ -223,9 +248,10 @@ function createOverlay() {
   overlayWin = new BrowserWindow({
     ...overlayStartPosition(),
     width: overlayWidth(),
-    height: 120, // the page reports its real height once it has drawn
+    height: overlayManualH() || 120, // without a saved height the page reports its real height once it has drawn
     minWidth: OVERLAY_MIN_W,
     maxWidth: OVERLAY_MAX_W,
+    minHeight: OVERLAY_MIN_H,
     useContentSize: true,
     frame: false,
     backgroundColor: OVERLAY_BG, // opaque and the same charcoal as the app (no white flash while it loads)
@@ -253,10 +279,16 @@ function createOverlay() {
     overlayMoveTimer = setTimeout(() => {
       if (!overlayAlive()) return;
       const [x, y] = overlayWin.getPosition();
-      const width = clampOverlayW(overlayWin.getContentSize()[0]);
+      const [cw, ch] = overlayWin.getContentSize();
+      const width = clampOverlayW(cw);
       const old = settings.overlayBounds || {};
-      if (old.x === x && old.y === y && old.width === width) return; // nothing changed (height-only resizes)
-      settings.overlayBounds = { x, y, width };
+      // Height: keep the saved one; if the window is now a different height than the one we set from the content
+      // (and we didn't just resize it ourselves), the user dragged the bottom edge, so remember that height
+      let height = overlayManualH();
+      const ours = Date.now() < overlayIgnoreUntil;
+      if (!ours && (height != null || (overlayFitApplied != null && Math.abs(ch - overlayFitApplied) > 2))) height = Math.max(OVERLAY_MIN_H, ch);
+      if (old.x === x && old.y === y && old.width === width && (old.height || null) === (height || null)) return; // nothing changed
+      settings.overlayBounds = height != null ? { x, y, width, height } : { x, y, width };
       saveSettings();
     }, 300);
   };
@@ -453,26 +485,22 @@ app.whenReady().then(() => {
     saveSettings();
     applyStartup();
     updateOverlayVisibility(); // the autohide switch may have changed
+    if (overlayAlive()) overlayWin.webContents.send('settings:update', settings); // ticker text, speed, teams
     engine.tick();
     return settings;
   });
   ipcMain.handle('overlay:set', (_, on) => { setOverlayEnabled(on); return settings.overlayEnabled; });
-  // The overlay page reports its content height so the window hugs the list of games
+  // The overlay page reports how tall its content is. Until the user drags the bottom edge the window hugs it;
+  // after that the user's height wins (and the page scrolls). The Fit button goes back to hugging the content.
   ipcMain.handle('overlay:size', (_, h) => {
-    if (!overlayAlive() || !Number.isFinite(h)) return;
-    const b0 = overlayWin.getBounds();
-    const a = screen.getDisplayMatching(b0).workArea;
-    const height = Math.min(Math.max(Math.round(h), 48), a.height);
-    // The height always follows the content, so only the width can be dragged: unlock, resize, lock the height again
-    const [w] = overlayWin.getContentSize();
-    overlayWin.setMinimumSize(OVERLAY_MIN_W, 0);
-    overlayWin.setMaximumSize(OVERLAY_MAX_W, 0);
-    overlayWin.setContentSize(clampOverlayW(w), height);
-    overlayWin.setMinimumSize(OVERLAY_MIN_W, height);
-    overlayWin.setMaximumSize(OVERLAY_MAX_W, height);
-    // growing near the bottom edge of the screen would push it off: nudge it back up
-    const b = overlayWin.getBounds();
-    if (b.y + b.height > a.y + a.height) overlayWin.setPosition(b.x, Math.max(a.y, a.y + a.height - b.height));
+    if (!Number.isFinite(h)) return;
+    overlayFitH = h;
+    applyOverlayFit();
+  });
+  ipcMain.handle('overlay:fit', () => {
+    if (!overlayAlive()) return;
+    if (settings.overlayBounds) { const { x, y, width } = settings.overlayBounds; settings.overlayBounds = { x, y, width }; saveSettings(); }
+    applyOverlayFit();
   });
   ipcMain.handle('main:show', () => showWindow());
   ipcMain.handle('open:link', (_, url) => {
@@ -483,7 +511,7 @@ app.whenReady().then(() => {
   ipcMain.handle('app:reset', async () => {
     resetting = true;
     engine.stop();
-    settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null };
+    settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal' };
     closeOverlay();
     applyStartup(); // removes the start-at-login entry
     try { await session.defaultSession.clearStorageData(); await session.defaultSession.clearCache(); } catch (_) {}

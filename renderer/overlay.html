@@ -12,11 +12,16 @@
   <!-- #frame: a thin no-drag edge around the card, so the window's resize edges are never covered by the drag area -->
   <div id="frame">
     <div class="card" id="card">
-      <header class="bar">
+      <header class="bar" id="bar">
         <button class="brand" id="open" title="Open SportsChud"><img class="mark" src="icon.png" alt="" /><span>Sports Chud</span></button>
-        <button class="x" id="close" title="Hide the mini scoreboard" aria-label="Hide the mini scoreboard">✕</button>
+        <span class="btns">
+          <button class="x" id="fit" title="Fit the window to its content" aria-label="Fit the window to its content">⤢</button>
+          <button class="x" id="close" title="Hide the mini scoreboard" aria-label="Hide the mini scoreboard">✕</button>
+        </span>
       </header>
-      <div id="games"></div>
+      <div id="games"><div id="glist"></div></div>
+      <!-- Sports ticker: one lane per followed team, text scrolling right to left. Edited in Settings > Ticker. -->
+      <div id="ticker" class="ticker" hidden></div>
     </div>
   </div>
   <script src="overlay.js"></script>
