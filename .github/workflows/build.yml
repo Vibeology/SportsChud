@@ -36,9 +36,17 @@ jobs:
 
       # Pushing a version tag (e.g. v0.3.5) also publishes the installer as a GitHub Release,
       # so https://github.com/<owner>/<repo>/releases/latest/download/SportsChud-Setup.exe
-      # always points at the newest version.
+      # always points at the newest version. If the release already exists (for example it was made on the
+      # GitHub website, which creates the tag and the release together), the installer is attached to it instead.
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/SportsChud-Setup.exe --title "SportsChud ${{ github.ref_name }}" --generate-notes
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/SportsChud-Setup.exe --clobber
+          else
+            gh release create "$TAG" dist/SportsChud-Setup.exe --title "SportsChud $TAG" --generate-notes
+          fi
