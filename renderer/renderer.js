@@ -387,7 +387,7 @@ function detailSituation(g, d) {
   if (!s || g.state !== 'in') return '';
   const base = (on, x, y, label) => `<rect class="base ${on ? 'on' : ''}" x="${x - 7}" y="${y - 7}" width="14" height="14" rx="1.5" transform="rotate(45 ${x} ${y})"><title>${label}${on ? ': runner on' : ''}</title></rect>`;
   const count = s.balls != null && s.strikes != null ? `${s.balls}-${s.strikes}` : '';
-  const outs = s.outs != null ? [0, 1, 2].map((i) => `<i class="out ${s.outs > i ? 'on' : ''}"></i>`).join('') : '';
+  const outs = s.outs != null ? [0, 1, 2].map((i) => `<i class="odot ${s.outs > i ? 'on' : ''}"></i>`).join('') : '';
   const runners = [s.first && '1st', s.second && '2nd', s.third && '3rd'].filter(Boolean);
   return `<section class="dsit">
     <svg class="diamond" viewBox="0 0 100 92" role="img" aria-label="Runners: ${runners.length ? runners.join(', ') : 'none on'}">

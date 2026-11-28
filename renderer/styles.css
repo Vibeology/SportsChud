@@ -500,8 +500,8 @@ a[data-open]:hover { text-decoration: underline; }
 .sitk { width: 72px; flex: none; font-size: 11px; text-transform: uppercase; letter-spacing: 1.4px; color: var(--muted); font-weight: 700; }
 .sitrow b { font-size: 18px; font-variant-numeric: tabular-nums; }
 .outs { display: inline-flex; gap: 6px; }
-.out { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.4); }
-.out.on { background: var(--live); border-color: var(--live); }
+.outs .odot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.4); }
+.outs .odot.on { background: var(--live); border-color: var(--live); }
 
 .dshots .shtop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 22px; margin-bottom: 12px; }
 .shlines { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 14px; font-variant-numeric: tabular-nums; }
