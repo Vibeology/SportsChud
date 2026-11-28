@@ -728,7 +728,103 @@ function parseGameDetail(l, data) {
     }).filter((g) => g.rows.length)
   })).filter((p) => p.groups.length);
 
-  return { heads, teams, teamStats, scoring: scoringOut, plays: recent, players, winProb: parseWinProb(data, teams), leaders: parseGameLeaders(data) };
+  return {
+    heads, teams, teamStats, scoring: scoringOut, plays: recent, players, winProb: parseWinProb(data, teams), leaders: parseGameLeaders(data),
+    shots: parseShots(l, data, teams), drives: parseDrives(l, data, teams), situation: parseSituation(l, data, comp)
+  };
+}
+
+// ---------- Game-panel visuals: shot chart, drive chart, baseball situation ----------
+// ESPN's per-game summary carries the raw material for all three. Every parser is defensive and returns null when the
+// feed doesn't have the data (the panel then simply doesn't show that visual), because these shapes could only be
+// checked against ESPN's documented layout, not against live games.
+const coordNum = (v) => { const n = Number(v); return Number.isFinite(n) && Math.abs(n) < 1000 ? n : null; }; // ESPN uses huge sentinel values for "no location"
+const SHOT_CAP = 600;
+
+// Shots with a location, for basketball and hockey: [{ x, y, team (id), kind: 'made'|'missed' | 'goal'|'shot'|'missed'|'blocked', pts, text, when }]
+function parseShots(l, data, teams) {
+  if (l.kind !== 'basketball' && l.kind !== 'hockey') return null;
+  const out = [];
+  for (const p of allPlays(data)) {
+    const c = p.coordinate || p.coordinates;
+    if (!c || typeof c !== 'object') continue;
+    const x = coordNum(c.x), y = coordNum(c.y);
+    if (x == null || y == null) continue;
+    const type = asTxt(p.type && (p.type.text || p.type.id));
+    const text = asTxt(p.text || p.shortText);
+    if (/free throw/i.test(`${type} ${text}`)) continue;
+    if (!(p.shootingPlay || /shot|goal|jumper|layup|dunk|hook|tip/i.test(type))) continue;
+    const made = !!p.scoringPlay;
+    let kind;
+    if (l.kind === 'basketball') kind = made ? 'made' : 'missed';
+    else kind = made ? 'goal' : /block/i.test(`${type} ${text}`) ? 'blocked' : /miss|wide|post|crossbar|high/i.test(`${type} ${text}`) ? 'missed' : 'shot';
+    const team = asTxt(p.team && p.team.id);
+    out.push({
+      x, y, team, kind, pts: Number(p.scoreValue) || 0, text: cleanPlayText(text),
+      when: [asTxt(p.period && (p.period.displayValue || (p.period.number != null ? periodHead(l.kind, Number(p.period.number)) : ''))), asTxt(p.clock && p.clock.displayValue)].filter(Boolean).join(' ')
+    });
+  }
+  return out.length ? out.slice(-SHOT_CAP) : null;
+}
+
+// NFL / college football drives: each one as a start and end position on a 0..100 line from the away team's goal line
+// (0) to the home team's (100), plus how it ended. Positions come from ESPN's spot text ("NYG 25", "50").
+function parseDrives(l, data, teams) {
+  if (l.kind !== 'football' || !data.drives || typeof data.drives !== 'object') return null;
+  const away = teams.find((t) => t.homeAway === 'away') || {}, home = teams.find((t) => t.homeAway === 'home') || {};
+  // "NYG 25" -> 25 yards from the NYG goal line; the away team's goal line is 0, the home team's 100
+  const spot = (o, driveTeam) => {
+    if (!o || typeof o !== 'object') return null;
+    const m = /([A-Za-z]{2,5})?\s*(\d{1,2})\s*$/.exec(asTxt(o.text));
+    if (m) {
+      const n = Number(m[2]);
+      if (n === 50) return 50;
+      if (m[1]) { const ab = m[1].toUpperCase(); if (ab === String(away.abbr).toUpperCase()) return n; if (ab === String(home.abbr).toUpperCase()) return 100 - n; }
+    }
+    const y = coordNum(o.yardLine); // fallback: yards from the possessing team's own goal line
+    if (y == null) return null;
+    return driveTeam === away.id ? y : 100 - y;
+  };
+  const list = [...objs(data.drives.previous), data.drives.current].filter((d) => d && typeof d === 'object');
+  const out = [];
+  list.forEach((d, i) => {
+    const team = asTxt(d.team && d.team.id);
+    const x0 = spot(d.start, team);
+    if (x0 == null) return;
+    const dir = team === away.id ? 1 : -1;
+    const yards = coordNum(d.yards);
+    let x1 = spot(d.end, team);
+    if (x1 == null && yards != null) x1 = x0 + dir * yards; // a drive still going has no end yet
+    if (x1 == null) x1 = x0;
+    const clamp = (v) => Math.max(0, Math.min(100, v));
+    const isCurrent = d === data.drives.current;
+    const pn = d.start && d.start.period && d.start.period.number != null ? Number(d.start.period.number) : 0;
+    const per = pn ? (pn <= 4 ? `Q${pn}` : 'OT') : '';
+    out.push({
+      team, abbr: team === away.id ? away.abbr : team === home.id ? home.abbr : asTxt(d.team && d.team.abbreviation),
+      x0: clamp(x0), x1: clamp(x1), live: isCurrent && !d.result,
+      result: asTxt(d.displayResult || d.result), score: !!d.isScore,
+      plays: coordNum(d.offensivePlays), yards, time: asTxt(d.timeElapsed && d.timeElapsed.displayValue),
+      period: per, n: i + 1
+    });
+  });
+  return out.length ? out : null;
+}
+
+// Baseball: runners on, balls / strikes / outs, batter and pitcher, for a game in progress
+function parseSituation(l, data, comp) {
+  if (l.kind !== 'baseball') return null;
+  const sit = [data.situation, comp && comp.situation].find((x) => x && typeof x === 'object');
+  if (!sit) return null;
+  const on = (v) => !!v && (typeof v !== 'object' || Object.keys(v).length > 0);
+  const nameOf = (o) => { const a = o && (o.athlete || o); return asTxt(a && (a.shortName || a.displayName || a.fullName)); };
+  const num = (v) => { const n = coordNum(v); return n == null ? null : n; };
+  const out = {
+    first: on(sit.onFirst), second: on(sit.onSecond), third: on(sit.onThird),
+    balls: num(sit.balls), strikes: num(sit.strikes), outs: num(sit.outs),
+    batter: nameOf(sit.batter), pitcher: nameOf(sit.pitcher)
+  };
+  return out.balls == null && out.strikes == null && out.outs == null && !out.first && !out.second && !out.third ? null : out;
 }
 
 // Win probability from the summary feed: `winprobability` is one row per play (homeWinPercentage, as a fraction or

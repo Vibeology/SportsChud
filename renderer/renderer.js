@@ -374,8 +374,123 @@ function detailSummary(g, d) {
         </div>`).join('')}</div>`
     : `<p class="dnone">${g.state === 'pre' ? "The game hasn't started yet." : 'No scoring yet.'}</p>`;
   // Team stats on the left (30%), scoring summary on the right (70%); without team stats the summary takes the full width
-  return detailWinProb(g, d) + `<div class="dsum${stats ? '' : ' solo'}">${stats ? `<section class="dsum-stats">${stats}</section>` : ''}<section class="dsum-score">${html}</section></div>`;
+  return detailSituation(g, d) + detailWinProb(g, d) + `<div class="dsum${stats ? '' : ' solo'}">${stats ? `<section class="dsum-stats">${stats}</section>` : ''}<section class="dsum-score">${html}</section></div>`;
 }
+
+/* ---------- Game visuals: baseball diamond, shot chart (basketball, hockey) and drive chart (football) ---------- */
+// Drawn from d.data.situation / .shots / .drives (engine.js). Each visual only appears when ESPN supplied its data.
+const sideColors = (g) => `--a:${g.away.color || '#7c8cff'};--h:${g.home.color || '#3de0c0'}`;
+
+// Baseball: who is on base, the count and the outs, for a game in progress
+function detailSituation(g, d) {
+  const s = d.data.situation;
+  if (!s || g.state !== 'in') return '';
+  const base = (on, x, y, label) => `<rect class="base ${on ? 'on' : ''}" x="${x - 7}" y="${y - 7}" width="14" height="14" rx="1.5" transform="rotate(45 ${x} ${y})"><title>${label}${on ? ': runner on' : ''}</title></rect>`;
+  const count = s.balls != null && s.strikes != null ? `${s.balls}-${s.strikes}` : '';
+  const outs = s.outs != null ? [0, 1, 2].map((i) => `<i class="out ${s.outs > i ? 'on' : ''}"></i>`).join('') : '';
+  const runners = [s.first && '1st', s.second && '2nd', s.third && '3rd'].filter(Boolean);
+  return `<section class="dsit">
+    <svg class="diamond" viewBox="0 0 100 92" role="img" aria-label="Runners: ${runners.length ? runners.join(', ') : 'none on'}">
+      <polygon class="dia" points="50,80 84,46 50,12 16,46" />
+      ${base(s.third, 16, 46, 'Third base')}${base(s.second, 50, 12, 'Second base')}${base(s.first, 84, 46, 'First base')}
+      <polygon class="plate" points="44,80 56,80 56,85 50,89 44,85" />
+    </svg>
+    <div class="sitinfo">
+      <div class="sitrow"><span class="sitk">Count</span><b>${esc(count) || '–'}</b></div>
+      <div class="sitrow"><span class="sitk">Outs</span><span class="outs" aria-label="${s.outs == null ? 'unknown' : s.outs} out">${outs || '–'}</span></div>
+      ${s.batter ? `<div class="sitrow"><span class="sitk">At bat</span><span>${esc(s.batter)}</span></div>` : ''}
+      ${s.pitcher ? `<div class="sitrow"><span class="sitk">Pitching</span><span>${esc(s.pitcher)}</span></div>` : ''}
+    </div>
+  </section>`;
+}
+
+// Shot chart: every shot with a location, on a half court (basketball: both baskets folded onto one) or the rink (hockey)
+function shotMarks(kind, shots) {
+  if (kind === 'basketball') {
+    return shots.map((s) => {
+      let x = s.x, y = s.y;
+      if (y > 47) { x = 50 - x; y = 94 - y; } // the far basket becomes the near one
+      return x < -2 || x > 52 || y < -2 || y > 49 ? null : { ...s, x, y };
+    }).filter(Boolean);
+  }
+  const xs = shots.map((s) => s.x), ys = shots.map((s) => s.y);
+  const zeroBased = Math.min(...xs) >= 0 && Math.min(...ys) >= 0; // some feeds count from a corner, not the center
+  return shots.map((s) => ({ ...s, x: zeroBased ? s.x - 100 : s.x, y: zeroBased ? s.y - 42.5 : s.y })).filter((s) => Math.abs(s.x) <= 105 && Math.abs(s.y) <= 47);
+}
+
+const COURT_SVG = `<g class="lines" transform="translate(0,47) scale(1,-1)"><rect x="0" y="0" width="50" height="47" /><rect x="17" y="0" width="16" height="19" />
+  <circle cx="25" cy="19" r="6" /><path d="M3 0V14.2A23.75 23.75 0 0 0 47 14.2V0" /><path d="M21 5.25A4 4 0 0 0 29 5.25" /><path d="M22 4H28" /><circle cx="25" cy="5.25" r="0.75" /></g>`;
+const RINK_SVG = `<g class="lines"><rect x="-100" y="-42.5" width="200" height="85" rx="28" /><line x1="0" y1="-42.5" x2="0" y2="42.5" class="red" />
+  <line x1="-25" y1="-42.5" x2="-25" y2="42.5" class="blue" /><line x1="25" y1="-42.5" x2="25" y2="42.5" class="blue" />
+  <line x1="-89" y1="-38" x2="-89" y2="38" class="red" /><line x1="89" y1="-38" x2="89" y2="38" class="red" />
+  <circle cx="0" cy="0" r="15" /><circle cx="-69" cy="-22" r="15" /><circle cx="-69" cy="22" r="15" /><circle cx="69" cy="-22" r="15" /><circle cx="69" cy="22" r="15" />
+  <path d="M-89-6A6 6 0 0 1-89 6" /><path d="M89-6A6 6 0 0 0 89 6" /></g>`;
+
+function detailShots(g, d) {
+  const all = d.data.shots;
+  const kind = g.kind;
+  const marks = shotMarks(kind, all);
+  if (!marks.length) return '';
+  const sel = d.shotTeam || 'all';
+  const shown = marks.filter((s) => sel === 'all' || s.team === sel);
+  const cls = (s) => (s.team === g.away.id ? 'ta' : 'th');
+  const mark = (s) => {
+    const t = `<title>${esc([s.text, s.when].filter(Boolean).join(' · '))}</title>`;
+    if (kind === 'basketball') {
+      return s.kind === 'made'
+        ? `<g class="mk ${cls(s)} hit" transform="translate(${s.x} ${s.y})"><circle r="0.7" />${t}</g>`
+        : `<g class="mk ${cls(s)} miss" transform="translate(${s.x} ${s.y})"><path d="M-.55-.55L.55.55M.55-.55L-.55.55" />${t}</g>`;
+    }
+    if (s.kind === 'goal') return `<g class="mk ${cls(s)} hit" transform="translate(${s.x} ${s.y})"><circle r="2.8" />${t}</g>`;
+    if (s.kind === 'shot') return `<g class="mk ${cls(s)} sog" transform="translate(${s.x} ${s.y})"><circle r="1.6" />${t}</g>`;
+    return `<g class="mk ${cls(s)} miss" transform="translate(${s.x} ${s.y})"><circle r="1.5" />${t}</g>`;
+  };
+  const body = kind === 'basketball'
+    ? `<svg class="shotsvg court" viewBox="-1.5 -1.5 53 50" role="img" aria-label="Shot chart">${COURT_SVG}<g transform="translate(0,47) scale(1,-1)">${shown.map(mark).join('')}</g></svg>`
+    : `<svg class="shotsvg rink" viewBox="-103 -46 206 92" role="img" aria-label="Shot chart">${RINK_SVG}${shown.map(mark).join('')}</svg>`;
+  const line = (team) => {
+    const m = marks.filter((s) => s.team === team.id);
+    if (kind === 'basketball') {
+      const made = m.filter((s) => s.kind === 'made').length, t3 = m.filter((s) => s.pts === 3);
+      return `<span class="shl ${team === g.away ? 'ta' : 'th'}"><i></i><b>${esc(team.abbr)}</b> ${made}/${m.length} FG${t3.length ? ` · ${t3.filter((s) => s.kind === 'made').length}/${t3.length} 3PT` : ''}</span>`;
+    }
+    const goals = m.filter((s) => s.kind === 'goal').length, sog = goals + m.filter((s) => s.kind === 'shot').length;
+    return `<span class="shl ${team === g.away ? 'ta' : 'th'}"><i></i><b>${esc(team.abbr)}</b> ${sog} on goal · ${goals} goal${goals === 1 ? '' : 's'}</span>`;
+  };
+  const pills = [['all', 'Both teams'], [g.away.id, g.away.abbr], [g.home.id, g.home.abbr]]
+    .map(([k, l]) => `<button class="tg ${sel === k ? 'on' : ''}" data-shot="${esc(k)}">${esc(l)}</button>`).join('');
+  const key = kind === 'basketball'
+    ? '<span><i class="kd hit"></i>Made</span><span><i class="kx">×</i>Missed</span>'
+    : '<span><i class="kd hit big"></i>Goal</span><span><i class="kd"></i>On goal</span><span><i class="kd ring"></i>Missed / blocked</span>';
+  return `<section class="dshots" style="${sideColors(g)}"><h2>Shot chart</h2>
+    <div class="shtop"><div class="toggles">${pills}</div><div class="shlines">${line(g.away)}${line(g.home)}</div></div>
+    <div class="shwrap">${body}</div><div class="shkey">${key}<span class="shnote">Hover a shot for the play${kind === 'basketball' ? ' · both baskets shown on one court' : ''}</span></div></section>`;
+}
+
+// Drive chart: one row per drive, a bar on the field from where it started to where it ended
+function detailDrives(g, d) {
+  const drives = d.data.drives;
+  if (!drives || !drives.length) return '';
+  const field = '<rect class="ez" x="0" y="0" width="10" height="12" /><rect class="ez" x="110" y="0" width="10" height="12" />'
+    + Array.from({ length: 9 }, (_, i) => `<line class="yd ${i === 4 ? 'mid' : ''}" x1="${20 + i * 10}" y1="0" x2="${20 + i * 10}" y2="12" />`).join('');
+  const rows = drives.map((dr) => {
+    const home = dr.team === g.home.id, team = home ? g.home : g.away;
+    const a = dr.x0 + 10, b = dr.x1 + 10, lo = Math.min(a, b), w = Math.max(Math.abs(b - a), 1.2);
+    const dir = b >= a ? 1 : -1;
+    const head = Math.abs(b - a) > 3 ? `<polygon class="arw" points="${b},6 ${b - dir * 3.2},2.4 ${b - dir * 3.2},9.6" />` : '';
+    const stats = [dr.period, dr.plays != null ? `${dr.plays} play${dr.plays === 1 ? '' : 's'}` : '', dr.yards != null ? `${dr.yards} yd${Math.abs(dr.yards) === 1 ? '' : 's'}` : '', dr.time].filter(Boolean).join(' · ');
+    return `<div class="drow ${dr.live ? 'live' : ''}" style="--c:${home ? 'var(--h)' : 'var(--a)'}">
+      <span class="dwho"><img src="${esc(team.logo)}" alt="" /><b>${esc(dr.abbr || team.abbr)}</b></span>
+      <svg class="dtrack" viewBox="0 0 120 12" preserveAspectRatio="none" role="img" aria-label="${esc(dr.abbr)} drive from the ${Math.round(dr.x0)} to the ${Math.round(dr.x1)}">${field}<rect class="bar" x="${lo}" y="3" width="${w}" height="6" rx="2" />${head}</svg>
+      <span class="dinfo"><b class="${dr.score ? 'sc' : ''}">${esc(dr.live ? 'In progress' : dr.result || '–')}</b><small>${esc(stats)}</small></span>
+    </div>`;
+  }).join('');
+  return `<section class="ddrives" style="${sideColors(g)}"><h2>Drive chart</h2>
+    <div class="drow dhead"><span></span><div class="dends"><span>${esc(g.away.abbr)} end zone</span><span>50</span><span>${esc(g.home.abbr)} end zone</span></div><span></span></div>${rows}</section>`;
+}
+
+const detailViz = (g, d) => (d.data.drives ? detailDrives(g, d) : detailShots(g, d)) || '<p class="dnone">ESPN has no location data for this game yet.</p>';
+const vizLabel = (d) => (!d.data ? null : d.data.drives ? 'Drive chart' : d.data.shots ? 'Shot chart' : null);
 
 function detailBox(g, d) {
   const data = d.data;
@@ -408,7 +523,10 @@ function paintDetail() {
   const origin = d.from === 'recaps' ? 'Recaps' : 'Scores';
   titleEl.textContent = origin;
   subEl.textContent = `${g.away.name} at ${g.home.name}`;
-  setActions([['sum', 'Summary'], ['box', 'Box score'], ['plays', 'Plays']], d.tab, (k) => { d.tab = k; paintDetail(); },
+  const viz = vizLabel(d); // a Shot chart / Drive chart tab, only when ESPN gave the data for it
+  if (d.tab === 'viz' && !viz) d.tab = 'sum';
+  const tabs = [['sum', 'Summary'], ...(viz ? [['viz', viz]] : []), ['box', 'Box score'], ['plays', 'Plays']];
+  setActions(tabs, d.tab, (k) => { d.tab = k; paintDetail(); },
     { items: [['back', `← ${origin}`]], current: null, onPick: closeDetail });
 
   let body;
@@ -416,7 +534,7 @@ function paintDetail() {
     body = d.loading ? `<div class="empty"><p>Loading game details…</p></div>`
       : `<div class="empty"><h3>Details unavailable</h3><p>${esc(d.error || 'ESPN returned nothing for this game right now.')}</p><button class="cta" id="dRetry">Try again</button></div>`;
   } else {
-    body = d.tab === 'box' ? detailBox(g, d) : d.tab === 'plays' ? detailPlays(g, d) : detailSummary(g, d);
+    body = d.tab === 'box' ? detailBox(g, d) : d.tab === 'plays' ? detailPlays(g, d) : d.tab === 'viz' ? detailViz(g, d) : detailSummary(g, d);
   }
   const updated = d.data ? new Date(d.data.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '';
   const foot = d.data
@@ -428,6 +546,7 @@ function paintDetail() {
   const retry = $('#dRetry');
   if (retry) retry.onclick = () => { d.loading = true; d.error = null; paintDetail(); loadDetail(); };
   view.querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => api.openLink(b.dataset.open)));
+  view.querySelectorAll('[data-shot]').forEach((b) => (b.onclick = () => { d.shotTeam = b.dataset.shot; paintDetail(); }));
 }
 
 /* ---------- Player panel (click a player's name) ---------- */
