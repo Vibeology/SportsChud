@@ -631,6 +631,16 @@ async function fetchScoringPlays(l, eventId) {
   return parseScoringPlays(await res.json());
 }
 
+// Current win probability for a live game: { home, away, live } in percent, or null when ESPN has none for it
+async function fetchWinProbNow(l, eventId) {
+  const res = await fetch(summaryUrl(l, eventId), { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`${l.name} summary: HTTP ${res.status}`);
+  return parseWinProb(await res.json(), []);
+}
+// The "up" threshold for win-probability alerts: 55..95, default 70 (the "down" line is 100 minus it)
+const winThreshold = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.min(95, Math.max(55, Math.round(n))) : 70; };
+const WINPROB_EVERY_MS = 30000; // how often a live game's win probability is looked at
+
 // The plays that account for the score moving from `prev` to `cur`, oldest first. `complete` means the last one
 // lands exactly on the current score, i.e. the summary feed has caught up with the scoreboard feed.
 function playsBetween(plays, prev, cur) {
@@ -1121,6 +1131,8 @@ class Engine {
     this.gameBase = new Map(); // game id -> standings snapshot from while the game was live (null while loading)
     this.standJobs = new Set(); // post-game standings checks still waiting for ESPN to count a final
     this.scoreJobs = new Map(); // game id -> promise of its latest alert that is still waiting on scoring detail
+    this.wp = new Map(); // game id -> win-probability watch { at, busy, misses, arm: team id -> { up, down }, job }
+    this.wpEvery = WINPROB_EVERY_MS;
     this.stopped = false;
     this.games = [];
     this.timer = null;
@@ -1138,6 +1150,7 @@ class Engine {
     for (const job of this.standJobs) clearTimeout(job.timer);
     this.standJobs.clear();
     this.scoreJobs.clear(); // pending detail lookups notice `stopped` when they wake and send nothing
+    this.wp.clear();
   }
 
   // Alerts for one game go out in order. While a scoring alert is still waiting for its detail, anything that
@@ -1292,6 +1305,56 @@ class Engine {
     );
   }
 
+  // Win-probability alerts ("Toronto Maple Leafs: 72% to win"). For a live game where a followed team has the "Win chance
+  // up" or "down" alert on, ESPN's summary is read every `wpEvery` ms. An alert fires when the team's chance climbs to the
+  // threshold (or falls to 100 minus it) and then stays quiet until the number has backed off by 10 points, so a value
+  // hovering around the line can't repeat itself. The first reading of a game never fires, so a heavy favorite doesn't
+  // get an alert at kickoff or when the app is opened mid-game.
+  winProbNow(l, eventId) { return fetchWinProbNow(l, eventId); }
+
+  watchWinProb(g, followed, settings) {
+    if (g.state === 'post') { this.wp.delete(g.id); return; }
+    if (g.state !== 'in') return;
+    const mine = followed.filter((f) => f.alerts && (f.alerts.winUp || f.alerts.winDown));
+    if (!mine.length) return;
+    let st = this.wp.get(g.id);
+    if (!st) { st = { at: 0, busy: false, misses: 0, arm: new Map(), job: null }; this.wp.set(g.id, st); }
+    // a game ESPN has no win probability for is only retried every 5 minutes
+    if (st.busy || Date.now() - st.at < (st.misses >= 3 ? 300000 : this.wpEvery)) return;
+    st.busy = true;
+    st.at = Date.now();
+    st.job = this.checkWinProb(g, mine, st, winThreshold(settings.winProbThreshold))
+      .catch(() => {}) // a timeout or HTTP error just means no reading this time
+      .finally(() => { st.busy = false; });
+  }
+
+  async checkWinProb(g, mine, st, hi) {
+    const l = LEAGUES.find((x) => x.key === g.league);
+    if (!l || !g.eventId) return;
+    const wp = await this.winProbNow(l, g.eventId);
+    if (this.stopped) return;
+    if (!wp || !wp.live) { st.misses++; return; }
+    st.misses = 0;
+    const lo = 100 - hi;
+    const scoreLine = `${g.away.abbr} ${g.away.score} – ${g.home.score} ${g.home.abbr}`;
+    const when = `${g.label}${g.clock && g.kind !== 'baseball' ? ' ' + g.clock : ''}`;
+    for (const f of mine) {
+      const home = f.teamId === g.home.id;
+      const p = home ? wp.home : wp.away;
+      const team = home ? g.home : g.away;
+      const a = st.arm.get(f.teamId);
+      if (!a) { st.arm.set(f.teamId, { up: p < hi, down: p > lo }); continue; } // first reading: just remember where it is
+      if (p >= hi) {
+        if (a.up && f.alerts.winUp) this.sendInOrder(g.id, { title: `${g.icon} ${team.name}: ${Math.round(p)}% to win`, body: `${scoreLine} · ${when}`, gameId: g.id });
+        a.up = false;
+      } else if (p < hi - 10) a.up = true;
+      if (p <= lo) {
+        if (a.down && f.alerts.winDown) this.sendInOrder(g.id, { title: `${g.icon} ${team.name}: win chance down to ${Math.round(p)}%`, body: `${scoreLine} · ${when}`, gameId: g.id });
+        a.down = false;
+      } else if (p > lo + 10) a.down = true;
+    }
+  }
+
   wants(followed, type) {
     return followed.some((f) => f.alerts && f.alerts[type]);
   }
@@ -1326,6 +1389,8 @@ class Engine {
 
     // Standings alerts: remember the table while the game is live (also covers opening the app mid-game)
     if (g.state === 'in' && !this.gameBase.has(g.id) && this.wants(followed, 'standings')) this.captureGameBase(g);
+
+    this.watchWinProb(g, followed, settings);
 
     if (!prev) return; // first sighting: don't fire retroactive alerts
 
@@ -1398,4 +1463,4 @@ class Engine {
   }
 }
 
-module.exports = { parsePlayer, fetchPlayer, parseTransactions, txKind, fetchTransactions, parseLeaders, fetchLeaderboard, Engine, parseEvent, periodInfo, fetchDays, fetchStandings, standingsSnapshot, standingsChanges, parseScoringPlays, playsBetween, cleanPlayText, parseGameDetail, parseWinProb, parseGameLeaders, fetchGameDetail, isPostseason, fetchPlayoffs, followedAlive, playoffsOutcome, fetchOutTeams, isInSeason, fetchRoster, fetchInjuries, parseRoster, parseInjuries };
+module.exports = { parsePlayer, fetchPlayer, parseTransactions, txKind, fetchTransactions, parseLeaders, fetchLeaderboard, Engine, parseEvent, periodInfo, fetchDays, fetchStandings, standingsSnapshot, standingsChanges, parseScoringPlays, playsBetween, cleanPlayText, parseGameDetail, parseWinProb, fetchWinProbNow, winThreshold, parseGameLeaders, fetchGameDetail, isPostseason, fetchPlayoffs, followedAlive, playoffsOutcome, fetchOutTeams, isInSeason, fetchRoster, fetchInjuries, parseRoster, parseInjuries };

@@ -11,7 +11,9 @@ const ALERT_TYPES = [
   ['close', 'Close game'],
   ['overtime', 'Overtime'],
   ['final', 'Final'],
-  ['standings', 'Standings']
+  ['standings', 'Standings'],
+  ['winUp', 'Win chance up'],
+  ['winDown', 'Win chance down']
 ];
 
 const TICKER_MAX_MESSAGES = 10; // per team (the mini scoreboard page enforces the same limit)
@@ -848,9 +850,14 @@ async function renderTeams() {
     .map((m) => `<option value="${m}" ${state.settings.reminderMinutes === m ? 'selected' : ''}>${m} minutes</option>`)
     .join('');
 
+  const wpt = state.settings.winProbThreshold || 70;
+  const wpOpts = [60, 70, 80, 90]
+    .map((v) => `<option value="${v}" ${wpt === v ? 'selected' : ''}>${v}%</option>`).join('');
+
   view.innerHTML = `
     ${following ? `<h2>Following</h2>
       <div class="settings">Send reminders <select id="mins">${mins}</select> before puck drop, first pitch or kickoff</div>
+      <div class="settings">Win chance alerts: tell me when a team's chance of winning climbs to <select id="wpt">${wpOpts}</select>, or falls to ${100 - wpt}% <small id="wptn">(turn on <b>Win chance up</b> or <b>down</b> for a team below; they check ESPN every 30 seconds during live games)</small></div>
       ${following}` : ''}
     <h2>Add teams</h2>
     <input id="tq" class="search" type="search" placeholder="Search teams" value="${esc(state.teamQuery)}" style="margin:10px 0" />
@@ -898,6 +905,8 @@ async function renderTeams() {
   });
   const sel = $('#mins');
   if (sel) sel.onchange = async () => { state.settings.reminderMinutes = +sel.value; await persist(); };
+  const wsel = $('#wpt');
+  if (wsel) wsel.onchange = async () => { state.settings.winProbThreshold = +wsel.value; await persist(); renderTeams(); };
 }
 
 /* ---------- Activity view ---------- */
