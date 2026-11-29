@@ -631,6 +631,102 @@ async function fetchScoringPlays(l, eventId) {
   return parseScoringPlays(await res.json());
 }
 
+// ---------- Followed players: live box-score lines and alerts ----------
+// For a live game with a followed player in it, the box score is read every `playerEvery` ms and compared with the last
+// reading. Written from the box-score layout the game panel already reads (boxscore.players[].statistics[] with `labels`
+// and athletes[].stats[]); the label names below (G, A, PTS, REB, AST, YDS, TD, HR, K ...) are ESPN's usual ones and
+// anything missing just counts as 0, so an unknown label can only mean a missed alert, never a wrong one.
+const PLAYER_EVERY_MS = 20000;
+const statNum = (v) => { const m = /^[+-]?\d+(\.\d+)?/.exec(String(v == null ? '' : v).trim()); return m ? Number(m[0]) : null; }; // "12", "+3"; "5-10" gives 5
+
+// Every player in a game's box score: athlete id -> { team, name, stats: { 'group.LABEL': number } } (totals so far)
+function parseBoxStats(data) {
+  const out = new Map();
+  for (const t of objs(data && data.boxscore && data.boxscore.players)) {
+    const team = asTxt(t.team && t.team.id);
+    for (const g of objs(t.statistics)) {
+      const group = asTxt(g.name || g.text || g.type).toLowerCase();
+      const labels = asArr(g.labels).map((x) => asTxt(x).toUpperCase());
+      for (const a of objs(g.athletes)) {
+        const id = asTxt(a.athlete && a.athlete.id);
+        if (!id) continue;
+        const e = out.get(id) || { team, name: asTxt(a.athlete.shortName || a.athlete.displayName), stats: {} };
+        asArr(a.stats).forEach((v, i) => { const n = statNum(v); if (labels[i] && n != null) e.stats[`${group}.${labels[i]}`] = n; });
+        out.set(id, e);
+      }
+    }
+  }
+  return out;
+}
+
+// One stat from a parsed line: by label, optionally only in a group whose name contains `group` ("passing", "batting")
+function pstat(stats, label, group) {
+  for (const k of Object.keys(stats)) {
+    const i = k.indexOf('.');
+    if (k.slice(i + 1) !== label) continue;
+    if (!group || k.slice(0, i).includes(group)) return stats[k];
+  }
+  return 0;
+}
+const crossedMarks = (a, b, marks) => marks.filter((m) => a < m && b >= m);
+
+// What a player's line shows in the alert body
+function playerLine(kind, st) {
+  const bit = (n, label) => (n ? `${n} ${label}` : '');
+  const parts = {
+    hockey: () => [bit(pstat(st, 'G'), 'G'), bit(pstat(st, 'A'), 'A'), bit(pstat(st, 'S'), 'SOG')],
+    basketball: () => [`${pstat(st, 'PTS')} PTS`, bit(pstat(st, 'REB'), 'REB'), bit(pstat(st, 'AST'), 'AST')],
+    football: () => [
+      pstat(st, 'YDS', 'passing') ? `${pstat(st, 'YDS', 'passing')} pass yds` : '', bit(pstat(st, 'TD', 'passing'), 'pass TD'),
+      pstat(st, 'YDS', 'rushing') ? `${pstat(st, 'YDS', 'rushing')} rush yds` : '', bit(pstat(st, 'TD', 'rushing'), 'rush TD'),
+      pstat(st, 'REC', 'receiving') ? `${pstat(st, 'REC', 'receiving')} rec, ${pstat(st, 'YDS', 'receiving')} yds` : '', bit(pstat(st, 'TD', 'receiving'), 'rec TD')
+    ],
+    baseball: () => [bit(pstat(st, 'H', 'batting'), 'H'), bit(pstat(st, 'HR', 'batting'), 'HR'), bit(pstat(st, 'RBI', 'batting'), 'RBI'), bit(pstat(st, 'K', 'pitching'), 'K')]
+  }[kind];
+  return parts ? parts().filter(Boolean).join(', ') : '';
+}
+
+// What changed between two readings of a player's line: [{ type: 'score' | 'milestone', verb }]
+function playerEvents(kind, prev, cur) {
+  const ev = [];
+  const add = (type, verb) => ev.push({ type, verb });
+  if (kind === 'hockey') {
+    const g0 = pstat(prev, 'G'), g1 = pstat(cur, 'G'), a0 = pstat(prev, 'A'), a1 = pstat(cur, 'A');
+    if (g1 > g0) add('score', g1 - g0 > 1 ? `scores ${g1 - g0} goals!` : 'scores!');
+    if (a1 > a0) add('score', a1 - a0 > 1 ? `gets ${a1 - a0} assists` : 'gets an assist');
+    if (g0 < 3 && g1 >= 3) add('milestone', 'has a hat trick!');
+    else if (g0 + a0 < 3 && g1 + a1 >= 3) add('milestone', 'has a 3-point night');
+  } else if (kind === 'basketball') {
+    const p0 = pstat(prev, 'PTS'), p1 = pstat(cur, 'PTS');
+    for (const m of crossedMarks(p0, p1, [20, 30, 40, 50, 60])) add('milestone', `has ${m} points`);
+    const cats = (st) => ['PTS', 'REB', 'AST', 'STL', 'BLK'].filter((k) => pstat(st, k) >= 10).length;
+    const c0 = cats(prev), c1 = cats(cur);
+    if (c0 < 3 && c1 >= 3) add('milestone', 'has a triple-double!');
+    else if (c0 < 2 && c1 >= 2) add('milestone', 'has a double-double');
+  } else if (kind === 'football') {
+    const td = (st, grp) => pstat(st, 'TD', grp);
+    if (td(cur, 'passing') > td(prev, 'passing')) add('score', 'throws a touchdown!');
+    if (td(cur, 'rushing') > td(prev, 'rushing')) add('score', 'scores on a run!');
+    if (td(cur, 'receiving') > td(prev, 'receiving')) add('score', 'catches a touchdown!');
+    for (const m of crossedMarks(pstat(prev, 'YDS', 'passing'), pstat(cur, 'YDS', 'passing'), [300, 400])) add('milestone', `passes for ${m}+ yards`);
+    for (const m of crossedMarks(pstat(prev, 'YDS', 'rushing'), pstat(cur, 'YDS', 'rushing'), [100, 150, 200])) add('milestone', `rushes for ${m}+ yards`);
+    for (const m of crossedMarks(pstat(prev, 'YDS', 'receiving'), pstat(cur, 'YDS', 'receiving'), [100, 150, 200])) add('milestone', `has ${m}+ receiving yards`);
+    const tds = (st) => td(st, 'passing') + td(st, 'rushing') + td(st, 'receiving');
+    if (tds(prev) < 3 && tds(cur) >= 3) add('milestone', 'has 3 touchdowns!');
+  } else if (kind === 'baseball') {
+    const h0 = pstat(prev, 'HR', 'batting'), h1 = pstat(cur, 'HR', 'batting');
+    if (h1 > h0) add('score', 'homers!');
+    for (const m of crossedMarks(pstat(prev, 'K', 'pitching'), pstat(cur, 'K', 'pitching'), [10, 15])) add('milestone', `has ${m} strikeouts`);
+  }
+  return ev;
+}
+
+async function fetchBoxStats(l, eventId) {
+  const res = await fetch(summaryUrl(l, eventId), { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`${l.name} summary: HTTP ${res.status}`);
+  return parseBoxStats(await res.json());
+}
+
 // Current win probability for a live game: { home, away, live } in percent, or null when ESPN has none for it
 async function fetchWinProbNow(l, eventId) {
   const res = await fetch(summaryUrl(l, eventId), { signal: AbortSignal.timeout(5000) });
@@ -1074,7 +1170,7 @@ function parsePlayer(a, stats, teams, kind) {
     name: asTxt(a.displayName || a.fullName),
     jersey: asTxt(a.jersey),
     pos: asTxt(a.position && (a.position.displayName || a.position.abbreviation)),
-    team: t.name || '', teamAbbr: t.abbr || '', teamLogo: t.logo || '',
+    team: t.name || '', teamAbbr: t.abbr || '', teamLogo: t.logo || '', teamId: tid ? String(tid) : '',
     headshot: asTxt(a.headshot && a.headshot.href),
     bio: [['Age', a.age], ['Height', a.displayHeight], ['Weight', a.displayWeight], ['Experience', a.experience && a.experience.years != null ? `${a.experience.years} yr` : ''], ['Born', bp]]
       .map(([k, v]) => [k, asTxt(v)]).filter(([, v]) => v),
@@ -1133,6 +1229,8 @@ class Engine {
     this.scoreJobs = new Map(); // game id -> promise of its latest alert that is still waiting on scoring detail
     this.wp = new Map(); // game id -> win-probability watch { at, busy, misses, arm: team id -> { up, down }, job }
     this.wpEvery = WINPROB_EVERY_MS;
+    this.pl = new Map(); // game id -> followed-player watch { at, busy, snap: player id -> stats, final, job }
+    this.playerEvery = PLAYER_EVERY_MS;
     this.stopped = false;
     this.games = [];
     this.timer = null;
@@ -1151,6 +1249,7 @@ class Engine {
     this.standJobs.clear();
     this.scoreJobs.clear(); // pending detail lookups notice `stopped` when they wake and send nothing
     this.wp.clear();
+    this.pl.clear();
   }
 
   // Alerts for one game go out in order. While a scoring alert is still waiting for its detail, anything that
@@ -1244,7 +1343,7 @@ class Engine {
     let anyLive = this.anyLive;
     try {
       const settings = this.getSettings();
-      const leagueKeys = [...new Set(settings.follows.map((f) => f.league))];
+      const leagueKeys = [...new Set([...settings.follows.map((f) => f.league), ...(settings.players || []).map((p) => p.league)])];
       const now = new Date();
       // While a game is live only yesterday-to-tomorrow needs the fast poll; otherwise look a week ahead
       const span = this.anyLive ? 1 : 7;
@@ -1271,7 +1370,7 @@ class Engine {
             const g = parseEvent(r.l, ev);
             if (!g || seen.has(g.id)) continue;
             const followed = this.followedIn(settings, g);
-            if (!followed.length) continue;
+            if (!followed.length && !this.playersIn(settings, g).length) continue; // a followed player's team's game counts too
             seen.add(g.id);
             this.process(g, followed, settings);
             games.push(g);
@@ -1355,6 +1454,56 @@ class Engine {
     }
   }
 
+  // Followed players in this game (their team is playing in it)
+  playersIn(settings, g) {
+    return (settings.players || []).filter((p) => p && p.league === g.league && p.teamId && (p.teamId === g.home.id || p.teamId === g.away.id));
+  }
+
+  boxNow(l, eventId) { return fetchBoxStats(l, eventId); }
+
+  watchPlayers(g, settings) {
+    let st = this.pl.get(g.id);
+    if (g.state === 'post') {
+      // one last look when the game ends, so a goal in the closing seconds isn't missed
+      if (st && !st.final && !st.busy) { st.final = true; this.runPlayerCheck(g, st, this.playersIn(settings, g)).then(() => this.pl.delete(g.id)); }
+      else if (st && st.final) this.pl.delete(g.id);
+      return;
+    }
+    if (g.state !== 'in') return;
+    const mine = this.playersIn(settings, g).filter((p) => p.alerts && (p.alerts.score || p.alerts.milestone));
+    if (!mine.length) return;
+    if (!st) { st = { at: 0, busy: false, snap: new Map(), final: false, job: null }; this.pl.set(g.id, st); }
+    if (st.busy || Date.now() - st.at < this.playerEvery) return;
+    st.job = this.runPlayerCheck(g, st, mine);
+  }
+
+  runPlayerCheck(g, st, mine) {
+    st.busy = true;
+    st.at = Date.now();
+    return this.checkPlayers(g, st, mine).catch(() => {}).finally(() => { st.busy = false; }); // a timeout just means no reading this time
+  }
+
+  async checkPlayers(g, st, mine) {
+    const l = LEAGUES.find((x) => x.key === g.league);
+    if (!l || !g.eventId) return;
+    const box = await this.boxNow(l, g.eventId);
+    if (this.stopped || !box) return;
+    const scoreLine = `${g.away.abbr} ${g.away.score} – ${g.home.score} ${g.home.abbr}`;
+    const when = `${g.label}${g.state === 'in' && g.clock && g.kind !== 'baseball' ? ' ' + g.clock : ''}`.trim();
+    for (const p of mine) {
+      const now = box.get(String(p.playerId));
+      if (!now) continue; // not in the box score (yet)
+      const before = st.snap.get(String(p.playerId));
+      st.snap.set(String(p.playerId), now.stats);
+      if (!before) continue; // first reading: remember it, no retroactive alerts
+      const line = playerLine(g.kind, now.stats);
+      for (const ev of playerEvents(g.kind, before, now.stats)) {
+        if (!(p.alerts && p.alerts[ev.type])) continue;
+        this.sendInOrder(g.id, { title: `${g.icon} ${p.name} ${ev.verb}`, body: [line, `${scoreLine} · ${when}`].filter(Boolean).join('\n'), gameId: g.id });
+      }
+    }
+  }
+
   wants(followed, type) {
     return followed.some((f) => f.alerts && f.alerts[type]);
   }
@@ -1391,6 +1540,7 @@ class Engine {
     if (g.state === 'in' && !this.gameBase.has(g.id) && this.wants(followed, 'standings')) this.captureGameBase(g);
 
     this.watchWinProb(g, followed, settings);
+    this.watchPlayers(g, settings);
 
     if (!prev) return; // first sighting: don't fire retroactive alerts
 
@@ -1463,4 +1613,4 @@ class Engine {
   }
 }
 
-module.exports = { parsePlayer, fetchPlayer, parseTransactions, txKind, fetchTransactions, parseLeaders, fetchLeaderboard, Engine, parseEvent, periodInfo, fetchDays, fetchStandings, standingsSnapshot, standingsChanges, parseScoringPlays, playsBetween, cleanPlayText, parseGameDetail, parseWinProb, fetchWinProbNow, winThreshold, parseGameLeaders, fetchGameDetail, isPostseason, fetchPlayoffs, followedAlive, playoffsOutcome, fetchOutTeams, isInSeason, fetchRoster, fetchInjuries, parseRoster, parseInjuries };
+module.exports = { parsePlayer, fetchPlayer, parseTransactions, txKind, fetchTransactions, parseLeaders, fetchLeaderboard, Engine, parseEvent, periodInfo, fetchDays, fetchStandings, standingsSnapshot, standingsChanges, parseScoringPlays, playsBetween, cleanPlayText, parseGameDetail, parseWinProb, fetchWinProbNow, winThreshold, parseBoxStats, playerEvents, playerLine, pstat, parseGameLeaders, fetchGameDetail, isPostseason, fetchPlayoffs, followedAlive, playoffsOutcome, fetchOutTeams, isInSeason, fetchRoster, fetchInjuries, parseRoster, parseInjuries };

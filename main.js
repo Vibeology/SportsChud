@@ -14,7 +14,7 @@ let tray = null;
 let quitting = false;
 let resetting = false;
 const startHidden = process.argv.includes('--hidden');
-let settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal', winProbThreshold: 70 };
+let settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal', winProbThreshold: 70, players: [] };
 const activity = [];
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
@@ -39,6 +39,9 @@ function loadSettings() {
       if (!saved.offSeasonDefaultApplied) { settings.hideOffSeason = true; settings.offSeasonDefaultApplied = true; }
       // Teams saved before an alert type existed get its default
       for (const f of settings.follows || []) f.alerts = { ...DEFAULT_ALERTS, ...f.alerts };
+      // Followed players: { league, playerId, name, pos, jersey, teamId, team, teamAbbr, teamLogo, headshot, alerts: { score, milestone } }
+      if (!Array.isArray(settings.players)) settings.players = [];
+      settings.players = settings.players.filter((p) => p && p.league && p.playerId).map((p) => ({ ...p, alerts: { score: true, milestone: true, ...p.alerts } }));
       return;
     } catch (_) {}
   }
@@ -512,7 +515,7 @@ app.whenReady().then(() => {
   ipcMain.handle('app:reset', async () => {
     resetting = true;
     engine.stop();
-    settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal', winProbThreshold: 70 };
+    settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal', winProbThreshold: 70, players: [] };
     closeOverlay();
     applyStartup(); // removes the start-at-login entry
     try { await session.defaultSession.clearStorageData(); await session.defaultSession.clearCache(); } catch (_) {}

@@ -556,6 +556,19 @@ function paintDetail() {
 const playerName = (key, id, name, link) => (id
   ? `<a href="#" class="plink" data-player="${esc(key)}:${esc(id)}">${esc(name)}</a>`
   : link ? `<a href="#" data-open="${esc(link)}">${esc(name)}</a>` : `<span>${esc(name)}</span>`);
+// Followed players (settings.players). Their games send alerts even when their team isn't followed (see Engine.watchPlayers).
+const myPlayers = () => (state.settings.players = state.settings.players || []);
+const playerFollowed = (key, id) => myPlayers().some((p) => p.league === key && String(p.playerId) === String(id));
+// info: { league, playerId, name, pos, jersey, teamId, team, teamAbbr, teamLogo, headshot }. Returns true when now following.
+async function togglePlayerFollow(info) {
+  const list = myPlayers();
+  const i = list.findIndex((p) => p.league === info.league && String(p.playerId) === String(info.playerId));
+  if (i >= 0) list.splice(i, 1);
+  else list.push({ ...info, playerId: String(info.playerId), alerts: { score: true, milestone: true } });
+  await persist();
+  return i < 0;
+}
+const playerFollowLabel = (on) => (on ? '★ Following' : '☆ Follow');
 const playerPanel = { token: 0 };
 function closePlayer() { const m = $('#pmodal'); if (m) m.remove(); playerPanel.token++; }
 async function openPlayer(key, id) {
@@ -579,12 +592,23 @@ async function openPlayer(key, id) {
       <h2 class="pname">${esc(d.name)}</h2>
       <div class="pmeta">${[d.jersey ? '#' + esc(d.jersey) : '', esc(d.pos)].filter(Boolean).join(' · ')}</div>
       ${d.team ? `<div class="pteam">${d.teamLogo ? `<img src="${esc(d.teamLogo)}" alt="" />` : ''}<span>${esc(d.team)}</span></div>` : ''}
+      <div class="pfrow"><button class="pfollow ${playerFollowed(key, id) ? 'on' : ''}" id="pFollow" aria-pressed="${playerFollowed(key, id)}">${playerFollowLabel(playerFollowed(key, id))}</button>
+        ${d.teamId ? '' : '<span class="pfnote">No current team listed, so no live alerts</span>'}</div>
     </div></div>
     ${d.bio.length ? `<div class="pbio">${d.bio.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>` : ''}
     ${d.categories.length ? d.categories.map((c) => `<h2>${esc(c.name)}${d.season ? ` <span class="cnt">${esc(d.season)} season</span>` : ''}</h2>
       <div class="pstats">${c.stats.map((s) => `<div title="${esc(s.full)}"><span>${esc(s.label)}</span><b>${esc(s.value)}</b></div>`).join('')}</div>`).join('') : '<p class="dnone">ESPN has no season stats for this player yet.</p>'}
     ${d.link ? `<div class="pfoot"><button class="ghost" data-open="${esc(d.link)}">Open on ESPN</button></div>` : ''}`;
   body.querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => api.openLink(b.dataset.open)));
+  const pf = $('#pFollow');
+  pf.onclick = async () => {
+    pf.disabled = true;
+    try {
+      const on = await togglePlayerFollow({ league: key, playerId: id, name: d.name, pos: d.pos, jersey: d.jersey, teamId: d.teamId || '', team: d.team, teamAbbr: d.teamAbbr, teamLogo: d.teamLogo, headshot: d.headshot });
+      pf.classList.toggle('on', on); pf.textContent = playerFollowLabel(on); pf.setAttribute('aria-pressed', String(on));
+      if (state.tab === 'roster') renderRoster(); // the ★ in the list
+    } finally { pf.disabled = false; }
+  };
 }
 // One listener covers every list that shows player names
 document.addEventListener('click', (e) => {
@@ -850,6 +874,23 @@ async function renderTeams() {
     .map((m) => `<option value="${m}" ${state.settings.reminderMinutes === m ? 'selected' : ''}>${m} minutes</option>`)
     .join('');
 
+  // Players you follow: alerts for their games even if you don't follow their team
+  const scoreLabel = { hockey: 'Goals & assists', football: 'Touchdowns', baseball: 'Home runs' };
+  const playersHtml = myPlayers().length
+    ? myPlayers().map((p, i) => {
+        const kind = (leagueOf(p.league) || {}).kind;
+        return `<div class="plcard">
+          ${p.headshot ? `<img class="hs big" src="${esc(p.headshot)}" alt="" />` : '<span class="hs big"></span>'}
+          <div class="who"><b>${playerName(p.league, p.playerId, p.name)}</b><span>${esc([p.pos, p.team].filter(Boolean).join(' · '))}${p.teamId ? '' : ' · no current team, so no live alerts'}</span></div>
+          <div class="toggles">
+            ${scoreLabel[kind] ? `<button class="tg ${p.alerts.score ? 'on' : ''}" data-pl="${i}" data-pk="score" title="Alert when they ${kind === 'hockey' ? 'score or assist' : kind === 'football' ? 'score a touchdown' : 'homer'}">${scoreLabel[kind]}</button>` : ''}
+            <button class="tg ${p.alerts.milestone ? 'on' : ''}" data-pl="${i}" data-pk="milestone" title="${kind === 'basketball' ? '20, 30, 40 points, double-double, triple-double' : kind === 'hockey' ? 'Hat trick, 3-point night' : kind === 'football' ? '100 rushing or receiving yards, 300 passing yards, 3 touchdowns' : '10 strikeouts'}">${kind === 'basketball' ? 'Scoring milestones' : 'Milestones'}</button>
+          </div>
+          <button class="x" data-plrm="${i}" aria-label="Unfollow ${esc(p.name)}" title="Unfollow">✕</button>
+        </div>`;
+      }).join('')
+    : '<p class="dnone">No players yet. Click any player\'s name to open their stats and press <b>Follow</b>, or use the ★ on the Roster tab. You get alerts for their games even if you don\'t follow their team.</p>';
+
   const wpt = state.settings.winProbThreshold || 70;
   const wpOpts = [60, 70, 80, 90]
     .map((v) => `<option value="${v}" ${wpt === v ? 'selected' : ''}>${v}%</option>`).join('');
@@ -859,6 +900,8 @@ async function renderTeams() {
       <div class="settings">Send reminders <select id="mins">${mins}</select> before puck drop, first pitch or kickoff</div>
       <div class="settings">Win chance alerts: tell me when a team's chance of winning climbs to <select id="wpt">${wpOpts}</select>, or falls to ${100 - wpt}% <small id="wptn">(turn on <b>Win chance up</b> or <b>down</b> for a team below; they check ESPN every 30 seconds during live games)</small></div>
       ${following}` : ''}
+    <h2>Players <span class="cnt">${myPlayers().length}</span></h2>
+    ${playersHtml}
     <h2>Add teams</h2>
     <input id="tq" class="search" type="search" placeholder="Search teams" value="${esc(state.teamQuery)}" style="margin:10px 0" />
     <div class="teamgrid">${tiles}</div>`;
@@ -885,7 +928,7 @@ async function renderTeams() {
       view.scrollTop = top;
     };
   });
-  view.querySelectorAll('.tg').forEach((b) => {
+  view.querySelectorAll('.tg[data-k]').forEach((b) => {
     b.onclick = async () => {
       const f = state.settings.follows[+b.dataset.i];
       f.alerts[b.dataset.k] = !f.alerts[b.dataset.k];
@@ -905,6 +948,20 @@ async function renderTeams() {
   });
   const sel = $('#mins');
   if (sel) sel.onchange = async () => { state.settings.reminderMinutes = +sel.value; await persist(); };
+  view.querySelectorAll('[data-pl]').forEach((b) => (b.onclick = async () => {
+    const p = myPlayers()[+b.dataset.pl];
+    if (!p) return;
+    p.alerts[b.dataset.pk] = !p.alerts[b.dataset.pk];
+    b.classList.toggle('on', p.alerts[b.dataset.pk]);
+    await persist();
+  }));
+  view.querySelectorAll('[data-plrm]').forEach((b) => (b.onclick = async () => {
+    myPlayers().splice(+b.dataset.plrm, 1);
+    await persist();
+    const top = view.scrollTop;
+    await renderTeams();
+    view.scrollTop = top;
+  }));
   const wsel = $('#wpt');
   if (wsel) wsel.onchange = async () => { state.settings.winProbThreshold = +wsel.value; await persist(); renderTeams(); };
 }
@@ -1108,7 +1165,7 @@ async function renderRoster() {
         <tbody>${g.players.map((p) => `
           <tr data-n="${esc(p.name.toLowerCase())}">
             <td class="rk">${cell(p.jersey)}</td>
-            <td class="tmc"><div class="tm"><img class="hs" src="${esc(p.headshot)}" alt="" />${playerName(f.league, p.id, p.name, p.link)}</div></td>
+            <td class="tmc"><div class="tm"><img class="hs" src="${esc(p.headshot)}" alt="" />${playerName(f.league, p.id, p.name, p.link)}${p.id ? `<button class="pstar ${playerFollowed(f.league, p.id) ? 'on' : ''}" data-pf="${esc(p.id)}" title="Follow ${esc(p.name)}: alerts for their goals, touchdowns and milestones" aria-label="Follow ${esc(p.name)}" aria-pressed="${playerFollowed(f.league, p.id)}">★</button>` : ''}</div></td>
             <td>${cell(p.pos)}</td><td>${cell(p.age)}</td><td>${cell(p.height)}</td><td>${cell(p.weight)}</td><td>${cell(p.exp)}</td>
             <td>${p.injury ? `<span class="st ${statusClass(p.injury)}">${esc(p.injury)}</span>` : ''}</td>
           </tr>`).join('')}
@@ -1126,6 +1183,16 @@ async function renderRoster() {
     <div class="empty" id="rnone" style="display:none"><p>No players match that search.</p></div>`;
   bind();
   view.querySelectorAll('[data-open]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); api.openLink(a.dataset.open); }));
+  const byId = new Map(data.groups.flatMap((g) => g.players).map((p) => [String(p.id), p]));
+  view.querySelectorAll('[data-pf]').forEach((b) => (b.onclick = async () => {
+    const p = byId.get(b.dataset.pf);
+    if (!p) return;
+    b.disabled = true;
+    try {
+      const on = await togglePlayerFollow({ league: f.league, playerId: p.id, name: p.name, pos: p.pos, jersey: p.jersey, teamId: f.teamId, team: f.name, teamAbbr: f.abbr || '', teamLogo: f.logo, headshot: p.headshot });
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
+    } finally { b.disabled = false; }
+  }));
 
   const filter = () => {
     const q = $('#rq').value.trim().toLowerCase();
