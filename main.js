@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, Notification, shell, Tray, Menu, nativeImag
 const path = require('path');
 const fs = require('fs');
 const { LEAGUES, teamsUrl, dayStr } = require('./leagues');
-const { Engine, parseEvent, fetchDays, fetchStandings, isPostseason, fetchPlayoffs, followedAlive, fetchOutTeams, isInSeason, fetchRoster, fetchInjuries, fetchGameDetail, fetchTransactions, fetchLeaderboard, fetchPlayer } = require('./engine');
+const { Engine, hexColor, parseEvent, fetchDays, fetchStandings, isPostseason, fetchPlayoffs, followedAlive, fetchOutTeams, isInSeason, fetchRoster, fetchInjuries, fetchGameDetail, fetchTransactions, fetchLeaderboard, fetchPlayer } = require('./engine');
 
 const { Updater } = require('./updater');
 
@@ -14,7 +14,8 @@ let tray = null;
 let quitting = false;
 let resetting = false;
 const startHidden = process.argv.includes('--hidden');
-let settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal', winProbThreshold: 70, players: [] };
+const defaultSettings = () => ({ follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal', winProbThreshold: 70, players: [] });
+let settings = defaultSettings();
 const activity = [];
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 
@@ -485,12 +486,14 @@ app.whenReady().then(() => {
     // renderer's copy of the settings is out of date
     next.overlayEnabled = settings.overlayEnabled;
     next.overlayBounds = settings.overlayBounds;
+    const engineKey = (x) => JSON.stringify([x.follows, x.players, x.reminderMinutes, x.winProbThreshold]);
+    const repoll = engineKey(next) !== engineKey(settings); // UI-only changes (view, layout, ticker text) need no poll
     settings = next;
     saveSettings();
     applyStartup();
     updateOverlayVisibility(); // the autohide switch may have changed
     if (overlayAlive()) overlayWin.webContents.send('settings:update', settings); // ticker text, speed, teams
-    engine.tick();
+    if (repoll) engine.tick();
     return settings;
   });
   ipcMain.handle('overlay:set', (_, on) => { setOverlayEnabled(on); return settings.overlayEnabled; });
@@ -515,7 +518,7 @@ app.whenReady().then(() => {
   ipcMain.handle('app:reset', async () => {
     resetting = true;
     engine.stop();
-    settings = { follows: [], reminderMinutes: 15, launchAtStartup: false, startSilently: false, keepInTray: true, playoffsAutoHide: true, hideOffSeason: true, hideEliminated: true, seasonalThemes: true, offSeasonDefaultApplied: true, showTestAlert: false, activityAutoHide: true, checkForUpdates: true, groupBy: 'team', navOrder: null, navLocked: true, overlayEnabled: false, overlayAutoHide: false, overlayBounds: null, tickerEnabled: true, tickerSpeed: 'normal', winProbThreshold: 70, players: [] };
+    settings = defaultSettings();
     closeOverlay();
     applyStartup(); // removes the start-at-login entry
     try { await session.defaultSession.clearStorageData(); await session.defaultSession.clearCache(); } catch (_) {}
@@ -638,7 +641,7 @@ app.whenReady().then(() => {
       name: t.displayName,
       abbr: t.abbreviation,
       logo: (t.logos && t.logos[0] && t.logos[0].href) || '',
-      color: t.color ? '#' + t.color : null
+      color: hexColor(t.color)
     }));
     return teams.sort((a, b) => a.name.localeCompare(b.name));
   });

@@ -67,6 +67,8 @@ const shownFollows = () => state.settings.follows.filter((f) => !hiddenReason(f)
 // Is this a followed team that is currently shown? (Standings highlight, Injuries "My teams")
 const isShownFollowed = (league, teamId) => shownFollows().some((f) => f.league === league && f.teamId === teamId);
 // A game is shown when at least one of the teams playing in it is
+// A game of a followed player's team (the engine keeps those even when the team itself isn't followed)
+const playerGame = (g) => (state.settings.players || []).some((p) => p.league === g.league && (p.teamId === g.home.id || p.teamId === g.away.id));
 const gameShown = (g, shown) => shown.some((f) => f.league === g.league && (f.teamId === g.home.id || f.teamId === g.away.id));
 
 // Leagues to offer in pickers.
@@ -190,9 +192,12 @@ function gameCard(g, i) {
     </article>`;
 }
 
+let scoresSig = null; // the list last drawn on Scores; an identical poll result doesn't touch the DOM
 function renderScores() {
   titleEl.textContent = 'Scores';
-  if (!state.settings.follows.length) {
+  const lastSig = scoresSig;
+  scoresSig = null;
+  if (!state.settings.follows.length && !(state.settings.players || []).length) {
     subEl.textContent = '';
     view.innerHTML = `<div class="empty"><h3>Pick your teams</h3><p>Follow a few teams and their scores will show up here, live.</p>
       <button class="cta" id="goTeams">Choose teams</button></div>`;
@@ -202,12 +207,12 @@ function renderScores() {
   if (state.detail) return paintDetail(); // a game is open: the live panel replaces the list
 
   const shown = shownFollows(); // teams hidden by the Autohide settings take their games with them
-  if (!shown.length) return showAllHidden('Scores');
-  const games = state.games.filter((g) => gameShown(g, shown));
+  if (!shown.length && !(state.settings.players || []).length) return showAllHidden('Scores');
+  const games = state.games.filter((g) => gameShown(g, shown) || playerGame(g));
 
   const now = Date.now();
   const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
-  const dayEnd = dayStart.getTime() + 86400000;
+  const dayEnd = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1).getTime(); // not +24h: DST days are 23 or 25 hours
   const isToday = (g) => { const t = new Date(g.date).getTime(); return t >= dayStart.getTime() && t < dayEnd; };
   const byTime = (a, b) => new Date(a.date) - new Date(b.date);
 
@@ -231,6 +236,9 @@ function renderScores() {
     }).filter((b) => b.games.length);
     blocks.sort((a, b) => a.rank - b.rank); // stable: follow order within each rank
     html = blocks.map((b) => `${teamHead(b.f)}<div class="grid">${b.games.map(gameCard).join('')}</div>`).join('');
+    // games that are only here because of a followed player
+    const theirs = games.filter((g) => !gameShown(g, shown)).sort(byTime);
+    if (theirs.length) html += `<h2>Your players</h2><div class="grid">${theirs.map(gameCard).join('')}</div>`;
   } else {
     html =
       section('Live now', live) +
@@ -238,7 +246,11 @@ function renderScores() {
       section('Final', done) +
       (!live.length && !later.length ? section('Up next', next) : '');
   }
-  view.innerHTML = html || `<div class="empty"><h3>No games right now</h3><p>Your teams don't have games today. Check Schedules for what's coming.</p></div>`;
+  html = html || `<div class="empty"><h3>No games right now</h3><p>Your teams don't have games today. Check Schedules for what's coming.</p></div>`;
+  if (html === lastSig) { scoresSig = html; return; } // nothing changed since the last poll
+  view.classList.toggle('still', lastSig != null); // a repaint of the same tab must not replay the cards' entrance animation
+  scoresSig = html;
+  view.innerHTML = html;
   view.querySelectorAll('.card[data-gid]').forEach((c) => {
     c.onclick = () => openDetail(c.dataset.gid, 'scores');
     c.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(c.dataset.gid, 'scores'); } };
@@ -924,7 +936,7 @@ async function renderTeams() {
       refreshPlayoffStatus();
       refreshOutStatus(); // a newly followed team may already be out
       const top = view.scrollTop;
-      await renderTeams();
+      if (state.tab === 'teams') await renderTeams();
       view.scrollTop = top;
     };
   });
@@ -942,7 +954,7 @@ async function renderTeams() {
       await persist();
       refreshPlayoffStatus();
       const top = view.scrollTop;
-      await renderTeams();
+      if (state.tab === 'teams') await renderTeams();
       view.scrollTop = top;
     };
   });
@@ -959,11 +971,11 @@ async function renderTeams() {
     myPlayers().splice(+b.dataset.plrm, 1);
     await persist();
     const top = view.scrollTop;
-    await renderTeams();
+    if (state.tab === 'teams') await renderTeams();
     view.scrollTop = top;
   }));
   const wsel = $('#wpt');
-  if (wsel) wsel.onchange = async () => { state.settings.winProbThreshold = +wsel.value; await persist(); renderTeams(); };
+  if (wsel) wsel.onchange = async () => { state.settings.winProbThreshold = +wsel.value; await persist(); if (state.tab === 'teams') renderTeams(); };
 }
 
 /* ---------- Activity view ---------- */
@@ -1314,7 +1326,7 @@ async function renderLeaderboards() {
   view.innerHTML = `<div class="empty"><p>Loading ${esc(lg.name)} leaders…</p></div>`;
   let data;
   try { data = await api.leaders(key, wanted); } catch (e) { data = { ok: false, error: e.message, categories: [] }; }
-  if (state.tab !== 'leaderboards' || state.lbLeague !== key) return;
+  if (state.tab !== 'leaderboards' || state.lbLeague !== key || (state.lbCat[key] || '') !== wanted) return; // a newer pick won
   if (!data.ok || !data.category) {
     view.innerHTML = `<div class="empty"><h3>Leaders unavailable</h3><p>${esc(data.error || 'ESPN returned no leaders right now.')}</p><button class="cta" id="lbRetry">Try again</button></div>`;
     bind();
@@ -1605,7 +1617,6 @@ const SEASON_SETS = { halloween: ['👻', '🧛', '💀', '🕸️', '🩸'], ch
 // i = the tab's place among the tabs that are showing, so the set repeats evenly down the sidebar
 const seasonIcon = (s, i) => (SEASON_SETS[s] ? SEASON_SETS[s][i % SEASON_SETS[s].length] : '');
 const navIcon = (k, i) => seasonIcon(document.documentElement.dataset.season, i) || (NAV_ITEMS[k] || [''])[0];
-const visibleNavCount = () => NAV_GROUPS.reduce((n, [, keys]) => n + keys.filter(navVisible).length, 0);
 function applySeason() {
   const s = settingOn('seasonalThemes') ? seasonOf() : '';
   const before = document.documentElement.dataset.season || '';
@@ -1792,8 +1803,13 @@ async function renderRecaps() {
 }
 
 /* ---------- Routing ---------- */
+// True while a text box in the view has focus (a redraw would throw away what was typed)
+const typingInView = () => { const a = document.activeElement; return !!a && view.contains(a) && /^(TEXTAREA|INPUT)$/.test(a.tagName); };
+
 function render() {
   $('#hact').innerHTML = '';
+  scoresSig = null;
+  view.classList.remove('still');
   if (state.tab === 'scores') renderScores();
   else if (state.tab === 'schedule') renderSchedule();
   else if (state.tab === 'standings') renderStandings();
@@ -1844,7 +1860,7 @@ function applyTestButton() { $('#test').hidden = !settingOn('showTestAlert'); }
   api.onUpdate((u) => {
     state.update = u;
     renderUpdBar();
-    if (state.tab === 'settings' && !$('#resetYes')) renderSettings(); // don't wipe the open "erase everything?" prompt
+    if (state.tab === 'settings' && !$('#resetYes') && !typingInView()) renderSettings(); // don't wipe the open "erase everything?" prompt or a half-typed message
   });
   renderUpdBar();
   buildNav();
@@ -1862,10 +1878,11 @@ function applyTestButton() { $('#test').hidden = !settingOn('showTestAlert'); }
   // The mini scoreboard was switched from the tray menu or closed with its own ✕
   api.onOverlay((on) => {
     state.settings.overlayEnabled = on;
-    if (state.tab === 'settings') renderSettings();
+    if (state.tab === 'settings' && !typingInView()) renderSettings();
   });
   api.onActivity((a) => {
     state.activity.unshift(a);
+    state.activity.length = Math.min(state.activity.length, 100); // the main process keeps 100 too
     if (state.activity.length === 1) buildNav(); // first alert: the Activity tab appears
     if (state.tab === 'activity') renderActivity();
   });

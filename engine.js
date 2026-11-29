@@ -1,5 +1,8 @@
 const { LEAGUES, scoreboardUrl, standingsUrl, summaryUrl, rosterUrl, injuriesUrl, transactionsUrl, leadersUrl, athleteUrl, athleteStatsUrl, seasonYear, teamsUrl, dayStr } = require('./leagues');
 
+// ESPN's team colours are bare hex like "c8102e". Anything else is dropped, since the value ends up in style attributes.
+const hexColor = (c) => (/^[0-9a-f]{3,8}$/i.test(String(c || '')) ? '#' + c : null);
+
 const dayCache = new Map(); // `${league}:${YYYYMMDD}` -> { at, events }
 
 // Fetch one league's games for a list of days (one request per day, a few at a time).
@@ -151,14 +154,14 @@ function parseEvent(l, ev) {
   const st = ev.status || comp.status;
   const home = comp.competitors.find((c) => c.homeAway === 'home');
   const away = comp.competitors.find((c) => c.homeAway === 'away');
-  if (!home || !away || !st) return null;
+  if (!home || !away || !st || !home.team || !away.team) return null; // TBD placeholders carry no team
   const side = (c) => ({
     id: String(c.team.id),
     name: c.team.displayName,
     nick: c.team.name || '',
     abbr: c.team.abbreviation,
     logo: c.team.logo || (c.team.logos && c.team.logos[0] && c.team.logos[0].href) || '',
-    color: c.team.color ? '#' + c.team.color : null,
+    color: hexColor(c.team.color),
     score: Number(c.score || 0)
   });
   const { label, key } = periodInfo(l.kind, st);
@@ -584,7 +587,7 @@ function parseInjuries(l, data) {
       };
     }).sort((x, y) => (Date.parse(y.date) || 0) - (Date.parse(x.date) || 0));
     if (!items.length) continue;
-    const at = (t.injuries.find((i) => i.athlete && i.athlete.team) || {}).athlete;
+    const at = ((t.injuries || []).find((i) => i && i.athlete && i.athlete.team) || {}).athlete;
     const team = (at && at.team) || {};
     const abbr = team.abbreviation || '';
     teams.push({
@@ -1215,6 +1218,8 @@ async function fetchGameDetail(l, eventId, ttl = 10000) {
 
 // The summary feed can trail the scoreboard by a few seconds, so ask again a couple of times before giving up
 const SCORE_DETAIL_DELAYS = [0, 4000, 8000];
+const FUTURE_DAYS_TTL = 300000; // upcoming days (+2..+7) are refetched at most this often
+const PRUNE_AFTER_MS = 2 * 86400000;
 
 class Engine {
   constructor({ getSettings, notify, onUpdate }) {
@@ -1224,6 +1229,7 @@ class Engine {
     this.prev = new Map();
     this.reminded = new Set();
     this.closeSent = new Set();
+    this.lastSeen = new Map(); // game id -> when the poll last returned it (for prune)
     this.gameBase = new Map(); // game id -> standings snapshot from while the game was live (null while loading)
     this.standJobs = new Set(); // post-game standings checks still waiting for ESPN to count a final
     this.scoreJobs = new Map(); // game id -> promise of its latest alert that is still waiting on scoring detail
@@ -1263,7 +1269,7 @@ class Engine {
   }
 
   sendInOrder(gameId, n) {
-    if (this.scoreJobs.has(gameId)) this.queue(gameId, () => this.notify(n));
+    if (this.scoreJobs.has(gameId)) this.queue(gameId, () => { if (!this.stopped) this.notify(n); });
     else this.notify(n);
   }
 
@@ -1302,6 +1308,7 @@ class Engine {
     const teams = followed.filter((f) => f.alerts && f.alerts.standings).map((f) => ({ id: String(f.teamId), name: f.name }));
     if (!l || !base || !teams.length || this.stopped) return;
     try { if (await isPostseason(l)) return; } catch (_) {} // seeds barely move in the playoffs
+    if (this.stopped) return;
     const job = { teams, tries: 0, timer: null };
     this.standJobs.add(job);
     const step = async () => {
@@ -1345,10 +1352,11 @@ class Engine {
       const settings = this.getSettings();
       const leagueKeys = [...new Set([...settings.follows.map((f) => f.league), ...(settings.players || []).map((p) => p.league)])];
       const now = new Date();
-      // While a game is live only yesterday-to-tomorrow needs the fast poll; otherwise look a week ahead
-      const span = this.anyLive ? 1 : 7;
-      const days = [];
-      for (let i = -1; i <= span; i++) days.push(dayStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i)));
+      // Yesterday to tomorrow is fetched fresh every poll; the days after that (up to a week out) rarely change,
+      // so they come from a 5-minute cache. That keeps "next game" stable while a game is live without refetching it.
+      const dayAt = (i) => dayStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i));
+      const days = [-1, 0, 1].map(dayAt);
+      const laterDays = [2, 3, 4, 5, 6, 7].map(dayAt);
       const games = [];
       const seen = new Set();
 
@@ -1356,15 +1364,23 @@ class Engine {
         leagueKeys.map(async (key) => {
           const l = LEAGUES.find((x) => x.key === key);
           if (!l) return null;
-          const { events, errors } = await fetchDays(l, days);
+          const [near, later] = await Promise.all([fetchDays(l, days), fetchDays(l, laterDays, FUTURE_DAYS_TTL)]);
+          const events = [...new Map([...near.events, ...later.events].map((ev) => [ev.id, ev])).values()];
+          const errors = [...near.errors, ...later.errors];
           if (errors.length) console.error(`[engine] ${key}:`, errors.join('; '));
-          return { l, events };
+          return { l, events, failed: errors.length > 0 && !events.length };
         })
       );
       if (this.stopped) return; // shut down while we were waiting: send nothing, schedule nothing
 
       for (const r of results) {
         if (!r) continue;
+        if (r.failed) {
+          // Every request for this league failed (offline, ESPN down): keep what we had instead of blanking the
+          // app, and don't treat the games as gone
+          for (const g of this.games) if (g.league === r.l.key) { seen.add(g.id); this.lastSeen.set(g.id, now.getTime()); games.push(g); }
+          continue;
+        }
         for (const ev of r.events) {
           try {
             const g = parseEvent(r.l, ev);
@@ -1372,6 +1388,7 @@ class Engine {
             const followed = this.followedIn(settings, g);
             if (!followed.length && !this.playersIn(settings, g).length) continue; // a followed player's team's game counts too
             seen.add(g.id);
+            this.lastSeen.set(g.id, now.getTime());
             this.process(g, followed, settings);
             games.push(g);
           } catch (err) {
@@ -1381,6 +1398,7 @@ class Engine {
         }
       }
 
+      this.prune(now.getTime());
       this.games = games;
       this.onUpdate(games);
       anyLive = games.some((g) => g.state === 'in');
@@ -1395,6 +1413,17 @@ class Engine {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => this.tick(), again ? 250 : anyLive ? 15000 : 60000);
       }
+    }
+  }
+
+  // Forget per-game state for games that have been out of the feed for 2 days (postponed, unfollowed, or never
+  // finished), so a tray app that runs for months doesn't keep growing
+  prune(now) {
+    for (const [id, at] of this.lastSeen) {
+      if (now - at < PRUNE_AFTER_MS) continue;
+      this.lastSeen.delete(id);
+      this.prev.delete(id); this.reminded.delete(id); this.closeSent.delete(id);
+      this.gameBase.delete(id); this.wp.delete(id); this.pl.delete(id);
     }
   }
 
@@ -1510,7 +1539,8 @@ class Engine {
 
   process(g, followed, settings) {
     const prev = this.prev.get(g.id);
-    this.prev.set(g.id, { state: g.state, key: g.key, period: g.period, home: g.home.score, away: g.away.score });
+    this.prev.set(g.id, { state: g.state, key: g.kind === 'baseball' && prev && !/^(Top|Bot|Mid|End)/.test(g.label) ? prev.key : g.key, // "Delayed" must not look like a new inning when play resumes
+       period: g.period, home: g.home.score, away: g.away.score });
     const matchup = `${g.away.name} at ${g.home.name}`;
     const scoreLine = `${g.away.abbr} ${g.away.score} – ${g.home.score} ${g.home.abbr}`;
 
@@ -1613,4 +1643,4 @@ class Engine {
   }
 }
 
-module.exports = { parsePlayer, fetchPlayer, parseTransactions, txKind, fetchTransactions, parseLeaders, fetchLeaderboard, Engine, parseEvent, periodInfo, fetchDays, fetchStandings, standingsSnapshot, standingsChanges, parseScoringPlays, playsBetween, cleanPlayText, parseGameDetail, parseWinProb, fetchWinProbNow, winThreshold, parseBoxStats, playerEvents, playerLine, pstat, parseGameLeaders, fetchGameDetail, isPostseason, fetchPlayoffs, followedAlive, playoffsOutcome, fetchOutTeams, isInSeason, fetchRoster, fetchInjuries, parseRoster, parseInjuries };
+module.exports = { hexColor, parsePlayer, fetchPlayer, parseTransactions, txKind, fetchTransactions, parseLeaders, fetchLeaderboard, Engine, parseEvent, periodInfo, fetchDays, fetchStandings, standingsSnapshot, standingsChanges, parseScoringPlays, playsBetween, cleanPlayText, parseGameDetail, parseWinProb, fetchWinProbNow, winThreshold, parseBoxStats, playerEvents, playerLine, pstat, parseGameLeaders, fetchGameDetail, isPostseason, fetchPlayoffs, followedAlive, playoffsOutcome, fetchOutTeams, isInSeason, fetchRoster, fetchInjuries, parseRoster, parseInjuries };

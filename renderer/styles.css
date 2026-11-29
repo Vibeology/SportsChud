@@ -551,3 +551,6 @@ a[data-open]:hover { text-decoration: underline; }
 .plcard .who b { display: block; font-size: 15px; }
 .plcard .who span { color: var(--muted); font-size: 12px; }
 
+
+/* A repaint of the same tab (live poll) must not replay the cards' entrance animation */
+#view.still .card { animation: none; }
